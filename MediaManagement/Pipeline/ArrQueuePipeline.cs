@@ -57,7 +57,8 @@ internal sealed class ArrQueuePipeline(IntegrationHttp http)
         var first = rows.OrderBy(row => row.Added ?? DateTimeOffset.MaxValue).First();
         // Rows of one download repeat the torrent's size; use the largest rather than summing.
         return new(service, worst.Row.Key, first.Title, rows.Length, worst.Class.Stage, worst.Class.Severity, first.Added,
-            rows.Max(row => row.Size), rows.Max(row => row.SizeLeft), worst.Row.Detail, null);
+            rows.Max(row => row.Size), rows.Max(row => row.SizeLeft), worst.Row.Detail, null,
+            rows.Select(row => row.ItemId).OfType<int>().Distinct().Order().Take(PipelineDownload.MaximumItemIds).ToArray());
     }
 
     // Arr exposes no stable codes for download-client errors, so a few English messages are matched.
@@ -89,7 +90,7 @@ internal sealed class ArrQueuePipeline(IntegrationHttp http)
     }
 
     internal sealed record QueueRow(string Key, string Title, string? Status, string? TrackedStatus, string? TrackedState,
-        string? ErrorMessage, string? Detail, DateTimeOffset? Added, long? Size, long? SizeLeft)
+        string? ErrorMessage, string? Detail, DateTimeOffset? Added, long? Size, long? SizeLeft, int? ItemId = null)
     {
         internal static QueueRow? Parse(JsonElement row)
         {
@@ -108,8 +109,11 @@ internal sealed class ArrQueuePipeline(IntegrationHttp http)
                 Text(row, "trackedDownloadStatus")?.ToLowerInvariant(), Text(row, "trackedDownloadState")?.ToLowerInvariant(),
                 error, error ?? message,
                 DateTimeOffset.TryParse(Text(row, "added"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var added) ? added : null,
-                Bytes(row, "size"), Bytes(row, "sizeleft"));
+                Bytes(row, "size"), Bytes(row, "sizeleft"), Id(row, "episodeId") ?? Id(row, "movieId"));
         }
+
+        private static int? Id(JsonElement row, string key) =>
+            Property(row, key) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var id) && id > 0 ? id : null;
 
         private static long? Bytes(JsonElement row, string key) =>
             Property(row, key) is { ValueKind: JsonValueKind.Number } value && value.TryGetDouble(out var number)

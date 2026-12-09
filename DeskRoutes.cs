@@ -19,6 +19,10 @@ public sealed class DeskRoutes : IPluginServiceRegistrator
         services.AddHostedService(provider => provider.GetRequiredService<MediaPolling>());
         services.AddSingleton(provider => new Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Pipeline.PipelineService(
             provider.GetRequiredService<IApplicationPaths>().DataPath, IntegrationHttp.Shared, TimeProvider.System));
+        services.AddSingleton(provider => new Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Actions.GuardedActions(
+            provider.GetRequiredService<IApplicationPaths>().DataPath,
+            provider.GetRequiredService<Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Pipeline.PipelineService>(),
+            IntegrationHttp.Shared, TimeProvider.System));
         if (services.LastOrDefault(descriptor => descriptor.ServiceType == typeof(IPluginManager))
             ?.ImplementationInstance is IPluginManager manager && RetireOlderCopies(manager))
         {

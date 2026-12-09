@@ -412,6 +412,17 @@
                             <button type="submit">Save service</button>
                             <button type="button" data-desk="pipeline-test-saved">Test saved connection</button>
                         </form>
+                        <form data-desk="actions-form">
+                            <h3>Guarded actions</h3>
+                            <p class="rad-muted">Off by default. Enabled actions appear on downloads in Media Management → Downloads. Each one shows a preview to confirm, runs one at a time, and is written to the audit log. None deletes anything.</p>
+                            <label><input type="checkbox" data-desk="action-arr-search"> Search again (Sonarr/Radarr search for the episodes or movie in a download)</label>
+                            <label><input type="checkbox" data-desk="action-torrent-recheck"> Recheck torrent (qBittorrent verifies data on disk)</label>
+                            <label><input type="checkbox" data-desk="action-torrent-resume"> Resume torrent (qBittorrent start/resume)</label>
+                            <button type="submit">Save action settings</button>
+                            <button type="button" data-desk="actions-audit-load">Show recent actions</button>
+                            <p role="status" data-desk="actions-status"></p>
+                            <ul class="rad-list" data-desk="actions-audit"></ul>
+                        </form>
                     </div>
                 </section>
             </div>
@@ -1997,6 +2008,7 @@ const DeskAnalysis = (() => {
                         + (Number.isFinite(torrent.seeds) ? ", " + torrent.seeds + " seeds" : "") : null,
                     download.detail
                 ].filter(Boolean).join(" · ")));
+                item.append(...actionControls(download));
                 items.append(item);
             }
             if (!items.childNodes.length) {
@@ -2007,7 +2019,57 @@ const DeskAnalysis = (() => {
             field("downloads-list").replaceChildren(items);
         }
 
+        let enabledActions = [];
+        const guardedActions = [
+            { action: "arr-search", label: "Search again", applies: download => download.itemIds?.length > 0
+                && ["problem", "attention"].includes(download.severity) },
+            { action: "torrent-recheck", label: "Recheck torrent", applies: download => !download.key.startsWith("row:")
+                && ["missingFiles", "importBlocked"].includes(download.stage) },
+            { action: "torrent-resume", label: "Resume torrent", applies: download => !download.key.startsWith("row:")
+                && /paused|stopped/i.test(download.torrent?.state || "") }
+        ];
+        const actionProblems = { 404: "That download is no longer in the queue. Check downloads again.",
+            409: "That action is turned off in Media Management settings.",
+            410: "The confirmation expired. Start the action again.",
+            422: "That action does not apply to this download or its service is not configured.",
+            429: "Another action is running or the rate limit was reached. Try again shortly.",
+            502: "The service refused or could not complete the action." };
+
+        async function runAction(action, download) {
+            const preview = await read(pipelinePath + "Actions/Preview", undefined, 16 * 1024, { action, key: download.key }, "POST", 100_000);
+            if (!confirm(preview.description + "\n\n" + preview.title + "\n\nThis request is written to the audit log.")) {
+                status("downloads-summary", "Action cancelled.");
+                return;
+            }
+            await read(pipelinePath + "Actions/Execute", undefined, 4096, { token: preview.token }, "POST", 70_000);
+            status("downloads-summary", "Sent: " + preview.description + " Check downloads again in a minute to see the effect.");
+        }
+
+        function actionControls(download) {
+            const controls = guardedActions.filter(entry => enabledActions.includes(entry.action) && entry.applies(download));
+            return controls.map(entry => {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = entry.label;
+                button.addEventListener("click", () => runPipeline("downloads-summary", async () => {
+                    try { await runAction(entry.action, download); }
+                    catch (error) {
+                        if (actionProblems[error.status]) throw Object.assign(new Error(actionProblems[error.status]), { status: 0 });
+                        throw error;
+                    }
+                }));
+                return button;
+            });
+        }
+
+        async function loadActionSettings() {
+            const result = await read(pipelinePath + "Actions/Settings", undefined, 4096);
+            enabledActions = result.enabled;
+            for (const name of result.available) field("action-" + name).checked = result.enabled.includes(name);
+        }
+
         async function loadDownloads(refresh) {
+            try { await loadActionSettings(); } catch { enabledActions = []; }
             try {
                 renderDownloads(await read(pipelinePath + "Pipeline", refresh ? { refresh: true } : undefined, 4 * 1024 * 1024,
                     undefined, "GET", 100_000));
@@ -2065,6 +2127,7 @@ const DeskAnalysis = (() => {
 
         async function loadPipelineSettings() {
             renderPipelineSettings(await read(pipelinePath + "Settings", undefined, 24 * 1024), field("pipeline-service").value);
+            try { await loadActionSettings(); } catch { status("actions-status", "Action settings could not be read."); }
             status("pipeline-config-status", "Configuration loaded.");
         }
 
@@ -2072,6 +2135,25 @@ const DeskAnalysis = (() => {
         field("pipeline-reload").addEventListener("click", () => runPipeline("pipeline-summary", loadPipeline));
         field("downloads-load").addEventListener("click", () => runPipeline("downloads-summary", () => loadDownloads(Boolean(pipelineDownloads))));
         field("downloads-all").addEventListener("change", () => renderDownloads(pipelineDownloads));
+        field("actions-form").addEventListener("submit", event => {
+            event.preventDefault();
+            void runPipeline("actions-status", async () => {
+                const enabled = guardedActions.map(entry => entry.action).filter(name => field("action-" + name).checked);
+                const result = await read(pipelinePath + "Actions/Settings", undefined, 4096, { enabled });
+                enabledActions = result.enabled;
+                status("actions-status", result.enabled.length ? "Enabled: " + result.enabled.join(", ") + "." : "All actions are off.");
+            });
+        });
+        field("actions-audit-load").addEventListener("click", () => runPipeline("actions-status", async () => {
+            const entries = await read(pipelinePath + "Actions/Audit", undefined, 64 * 1024);
+            field("actions-audit").replaceChildren(...entries.map(entry => {
+                const item = document.createElement("li");
+                item.append(row(formatDate(entry.at) + " · " + entry.action + " · " + (serviceNames[entry.service] || entry.service),
+                    [entry.outcome, entry.targets + " target(s)", entry.diagnosticCode].filter(Boolean).join(" · ")));
+                return item;
+            }));
+            status("actions-status", entries.length ? entries.length + " recent action record(s)." : "No actions recorded.");
+        }));
         field("pipeline-settings").addEventListener("click", () => {
             selectTab(tabs.find(tab => tab.dataset.radTab === "settings"), true);
             void runPipeline("pipeline-config-status", loadPipelineSettings);

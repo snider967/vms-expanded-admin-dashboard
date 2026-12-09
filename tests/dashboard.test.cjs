@@ -441,6 +441,7 @@ test("Downloads lists problem downloads first, hides healthy ones until asked, a
         bytes: value => (value / gib).toFixed(1) + " GiB",
         formatDate: () => "sampled", problem: error => error.message, console,
         read: async (url, params, max, payload, method) => {
+            if (url.endsWith("Actions/Settings")) return { enabled: [], available: ["arr-search", "torrent-recheck", "torrent-resume"] };
             calls.push({ url, params, max, method });
             if (reject) throw Object.assign(new Error("conflict"), { status: 409 });
             return view;
@@ -477,4 +478,93 @@ test("Downloads lists problem downloads first, hides healthy ones until asked, a
 
     const renderer = script.slice(script.indexOf("function renderDownloads"), script.indexOf("async function loadDownloads"));
     assert.ok(!renderer.includes("innerHTML"), "download rows must be rendered as text");
+});
+
+test("Guarded actions appear only when enabled and applicable, confirm the server preview, and explain refusals", async () => {
+    const calls = [];
+    const fields = new Map();
+    const listeners = new Map();
+    const makeElement = () => ({
+        value: "", checked: false, hidden: true, children: [], childNodes: [], dataset: {}, listeners: {},
+        addEventListener(event, callback) { this.listeners[event] = callback; },
+        replaceChildren(...children) { this.children = children.flatMap(child => child.children?.length ? child.children : [child]); },
+        querySelectorAll() { return []; },
+        append(...children) { this.children.push(...children); this.childNodes.push(...children); }
+    });
+    const field = name => {
+        if (!fields.has(name)) {
+            const element = makeElement();
+            element.addEventListener = (event, callback) => listeners.set(name + ":" + event, callback);
+            fields.set(name, element);
+        }
+        return fields.get(name);
+    };
+    const download = (key, stage, severity, extra = {}) => ({ service: "sonarr", key, title: "T " + key, items: 2, stage, severity,
+        added: "2026-12-01T00:00:00Z", itemIds: [11, 12], ...extra });
+    const view = { generatedAt: "2026-12-09T16:00:00Z", sources: [], severityCounts: { problem: 2 }, downloads: [
+        download("a".repeat(40), "missingFiles", "problem", { torrent: { state: "pausedDL", progress: 0.2, downloadBytesPerSecond: 0 } }),
+        download("row:9", "importBlocked", "problem", { itemIds: [] })
+    ] };
+    let enabled = ["arr-search", "torrent-recheck", "torrent-resume"];
+    let confirmAnswer = true;
+    let executeStatus = 0;
+    const confirms = [];
+    const isolated = script.slice(script.indexOf('const pipelinePath ='), script.indexOf('async function activate()'));
+    const harness = {
+        field, pipelineTab: { hidden: false }, pipelineConfig: null, pipelineBusy: false, signal: { aborted: false },
+        status: (key, value) => { field(key).textContent = value; },
+        document: { createElement: makeElement, createDocumentFragment: makeElement },
+        row: (title, detail) => ({ textContent: title + " | " + detail }), bytes: () => "1 GiB",
+        formatDate: () => "sampled", problem: error => error.message, console,
+        confirm: message => { confirms.push(message); return confirmAnswer; },
+        read: async (url, params, max, payload, method) => {
+            calls.push({ url, payload, method });
+            if (url.endsWith("Actions/Settings")) return { enabled, available: ["arr-search", "torrent-recheck", "torrent-resume"] };
+            if (url.endsWith("Actions/Preview")) return { action: payload.action, title: "T", description: "Ask Sonarr to search again for 2 episode(s) in this download.", token: "tok-" + payload.action };
+            if (url.endsWith("Actions/Execute")) {
+                if (executeStatus) throw Object.assign(new Error("x"), { status: executeStatus });
+                return { outcome: "completed" };
+            }
+            return view;
+        }
+    };
+    vm.runInNewContext(isolated, harness);
+    await listeners.get("downloads-load:click")();
+    const [hashed, rowKeyed] = field("downloads-list").children;
+    const labels = item => item.children.filter(child => child.type === "button").map(button => button.textContent);
+    assert.deepEqual(labels(hashed), ["Search again", "Recheck torrent", "Resume torrent"]);
+    assert.deepEqual(labels(rowKeyed), [], "no item IDs and no hash means no actions");
+
+    const search = hashed.children.find(child => child.textContent === "Search again");
+    await search.listeners.click();
+    const preview = calls.find(call => call.url.endsWith("Actions/Preview"));
+    assert.deepEqual({ ...preview.payload }, { action: "arr-search", key: "a".repeat(40) });
+    assert.equal(preview.method, "POST");
+    assert.match(confirms[0], /^Ask Sonarr to search again for 2 episode\(s\)/);
+    assert.deepEqual({ ...calls.at(-1).payload }, { token: "tok-arr-search" });
+    assert.match(field("downloads-summary").textContent, /^Sent: Ask Sonarr/);
+
+    confirmAnswer = false;
+    const before = calls.length;
+    await search.listeners.click();
+    assert.ok(!calls.slice(before).some(call => call.url.endsWith("Actions/Execute")), "a cancelled confirmation must not execute");
+    assert.equal(field("downloads-summary").textContent, "Action cancelled.");
+
+    confirmAnswer = true;
+    executeStatus = 410;
+    await search.listeners.click();
+    assert.match(field("downloads-summary").textContent, /confirmation expired/);
+    executeStatus = 502;
+    await search.listeners.click();
+    assert.match(field("downloads-summary").textContent, /refused or could not complete/);
+
+    enabled = ["torrent-recheck"];
+    await listeners.get("downloads-load:click")();
+    assert.deepEqual(labels(field("downloads-list").children[0]), ["Recheck torrent"]);
+
+    field("action-arr-search").checked = true;
+    listeners.get("actions-form:submit")({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    const saved = calls.filter(call => call.url.endsWith("Actions/Settings") && call.payload).at(-1);
+    assert.deepEqual([...saved.payload.enabled], ["arr-search", "torrent-recheck"], "saved settings keep loaded choices plus the new one");
 });

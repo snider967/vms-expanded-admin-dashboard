@@ -84,6 +84,19 @@ internal sealed class IntegrationHttp(HttpClient client)
         }, cancellationToken);
     }
 
+    // Guarded actions only (MediaManagement/Actions). Same origin/prefix confinement, redirect refusal,
+    // timeout and response limits as reads. Returns the HTTP status; non-2xx raises IntegrationReadException.
+    internal async Task<int> SendCommand(IntegrationConnection connection, string path, HttpContent content,
+        CancellationToken cancellationToken, string? session = null)
+    {
+        using var request = CreateRead(connection.BaseUri, path);
+        request.Method = HttpMethod.Post;
+        request.Content = content;
+        request.Headers.Referrer = connection.BaseUri; // qBittorrent rejects cross-origin POSTs without it.
+        ApplyAuthentication(request, connection, session);
+        return await ReadResponse(request, connection, 64 * 1024, (response, _) => (int)response.StatusCode, cancellationToken);
+    }
+
     private static void ApplyAuthentication(HttpRequestMessage request, IntegrationConnection connection, string? session)
     {
         switch (connection.Authentication)

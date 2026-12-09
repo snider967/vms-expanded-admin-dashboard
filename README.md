@@ -33,6 +33,23 @@ When Media Management is enabled, the Diagnostic Scan also checks Media Manageme
 
 The daily digest gains a Media section with each service's state and the download counts. It reads the services only when a digest is actually due. Discord messages contain service names and counts only, never release titles, Arr status text, URLs or credentials. The scan and digest reuse the Downloads view's one-minute cache. If Media Management cannot be read, they continue without it.
 
+### Guarded actions
+
+Media Management's first write capability. Every action is off by default. Enable them in **Settings → Media Management → Guarded actions**:
+- **Search again**: Sonarr `EpisodeSearch` or Radarr `MoviesSearch` for the episodes or movie in a download
+- **Recheck torrent**: qBittorrent recheck
+- **Resume torrent**: qBittorrent `start`, falling back to `resume` on 4.x
+
+Enabled actions appear as buttons on matching downloads in **Downloads**. Every action works the same way:
+- It targets only a download currently listed in the pipeline.
+- The server returns a preview of exactly what will be sent and a single-use token that expires after 2 minutes. The token is tied to the administrator who requested it.
+- The page asks for confirmation before sending.
+- Actions run one at a time, at most 10 per minute.
+- Each action is written to a private audit log (latest 200 entries, see **Show recent actions**) *before* anything is sent. If the audit log cannot be written, the action is refused.
+- Changing the action settings cancels outstanding previews.
+
+No action deletes, removes or blocklists anything.
+
 ### Live read-only validation
 
 To check the adapters against real services without installing the plugin, export `RAD_LIVE_<SERVICE>_URL` and `RAD_LIVE_<SERVICE>_KEY` (and `RAD_LIVE_<SERVICE>_USER` for qBittorrent or Gluetun Basic authentication) for the services to check, where `<SERVICE>` is `SONARR`, `RADARR`, `BAZARR`, `PROWLARR`, `SEERR`, `QBITTORRENT` or `GLUETUN`. Then run `dotnet run --project tests/Trends.csproj -c Release -- --live`. Services without variables are skipped. Requests are GET-only, except the qBittorrent login, which runs only when its credentials are supplied. The output lists statuses, versions and counts. It never includes credentials, URLs or response bodies. The exit code is 1 if a configured service fails to authenticate. Add `--pipeline` to read the Sonarr and Radarr queues instead and print download counts by stage, severity and age, without release titles.
