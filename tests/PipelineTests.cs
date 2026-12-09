@@ -87,6 +87,12 @@ internal static class PipelineTests
         Check(failed.Source is { Status: "unavailable", DiagnosticCode: "service-unavailable" } && failed.Downloads.Count == 0,
             "A failed page must not publish a partial pipeline.");
         handler.FailPage = 0;
+        handler.Total = 3;
+        handler.NullRow = true;
+        var unparseable = await reader.Read(IntegrationId.Sonarr, sonarr, Now, CancellationToken.None);
+        Check(unparseable.Source is { Status: "read", Rows: 3, TotalRecords: 3, Truncated: false } && unparseable.Downloads.Count == 2,
+            "An unparseable row must be skipped without flagging the queue as truncated.");
+        handler.NullRow = false;
         handler.Malformed = true;
         var malformed = await reader.Read(IntegrationId.Sonarr, sonarr, Now, CancellationToken.None);
         Check(malformed.Source is { Status: "unavailable", DiagnosticCode: "invalid-response" }, "A changed queue shape must be reported.");
@@ -189,6 +195,7 @@ internal static class PipelineTests
         internal bool Radarr { get; set; }
         internal int FailPage { get; set; }
         internal bool Malformed { get; set; }
+        internal bool NullRow { get; set; }
         internal List<int> Pages { get; } = [];
         internal List<string> Queries { get; } = [];
         internal List<HttpMethod> Methods { get; } = [];
@@ -215,6 +222,7 @@ internal static class PipelineTests
 
         private string Row(int index)
         {
+            if (NullRow && index == 1) return "null";
             if (Radarr || Total <= 3) return Small(index);
             return index switch
             {

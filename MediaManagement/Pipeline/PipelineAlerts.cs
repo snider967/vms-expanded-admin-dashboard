@@ -39,7 +39,9 @@ internal static class PipelineAlerts
                     notices.Add(new("media-access:" + service.Id,
                         $"{name} rejected the saved Media Management credentials. Its checks are paused until the settings change or a manual test succeeds."));
                 else if (service.FirstFailureAt is { } since && now - since >= OutageGrace)
-                    notices.Add(new("media-down:" + service.Id, $"{name} has not returned usable data since {Stamp(since)}. Check Media Management."));
+                    notices.Add(PartlyReadable(service)
+                        ? new("media-partial:" + service.Id, $"{name} has been only partly readable since {Stamp(since)}. Check Media Management.")
+                        : new("media-down:" + service.Id, $"{name} has not returned usable data since {Stamp(since)}. Check Media Management."));
             }
 
             var prowlarr = media.Services.FirstOrDefault(service => service.Id == "prowlarr")?.LastUsable;
@@ -98,7 +100,7 @@ internal static class PipelineAlerts
         var latest = service.Latest;
         if (latest is null) return "waiting for first check";
         if (latest.Access is AccessStatus.AuthenticationFailed or AccessStatus.AuthorizationFailed) return "credentials rejected";
-        if (service.FirstFailureAt is { } since) return "unavailable since " + Stamp(since);
+        if (service.FirstFailureAt is { } since) return (PartlyReadable(service) ? "partly readable since " : "unavailable since ") + Stamp(since);
         var compatibility = latest.Compatibility switch
         {
             Compatibility.Tested => "OK (tested version)",
@@ -108,6 +110,11 @@ internal static class PipelineAlerts
         };
         return latest.Health == ServiceHealth.Degraded ? compatibility + ", reports health warnings" : compatibility;
     }
+
+    // Polling counts a reachable, authenticated but Partial observation as a failure (FirstFailureAt is set),
+    // yet some data is still arriving; say so rather than calling the service down.
+    private static bool PartlyReadable(MediaPolling.ServiceView service) =>
+        service.Latest is { Connectivity: Connectivity.Reachable, Access: AccessStatus.Authenticated, Compatibility: Compatibility.Partial };
 
     private static string Breakdown(IEnumerable<PipelineDownload> downloads) => string.Join(", ", downloads
         .GroupBy(download => download.Stage).OrderByDescending(group => group.Count()).ThenBy(group => group.Key)

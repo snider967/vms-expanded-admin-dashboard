@@ -42,6 +42,13 @@ internal static class PipelineAlertsTests
             "Condition text is wrong: " + text);
         Check(!text.Contains(SecretTitle) && !text.Contains("/mnt/private"), "Discord alert text must not carry titles or Arr status text.");
 
+        var partial = Polling(Service("radarr", Observation(IntegrationId.Radarr, compatibility: Compatibility.Partial), firstFailure: Now.AddMinutes(-40)));
+        var partialNotice = PipelineAlerts.Conditions(partial, null, Now).Single();
+        Check(partialNotice.Key == "media-partial:radarr" && partialNotice.Text.StartsWith("Radarr has been only partly readable since Dec 20 11:20 UTC"),
+            "A reachable but partly readable service must not be reported as down: " + partialNotice.Text);
+        Check(PipelineAlerts.DigestLines(partial, null, Now)[0] == "Media services: Radarr partly readable since Dec 20 11:20 UTC",
+            "Digest must distinguish partly readable services.");
+
         var stale = Polling(Service("prowlarr", Observation(IntegrationId.Prowlarr),
             lastUsable: Observation(IntegrationId.Prowlarr, backoff: 3, at: Now.AddHours(-3))));
         Check(PipelineAlerts.Conditions(stale, null, Now).Length == 0, "Indexer backoff from an old observation must not alert.");

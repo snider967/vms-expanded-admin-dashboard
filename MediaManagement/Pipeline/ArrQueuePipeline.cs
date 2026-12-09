@@ -19,6 +19,7 @@ internal sealed class ArrQueuePipeline(IntegrationHttp http)
         var service = IntegrationRegistry.Resolve(id.ToString()).Key;
         var unknownParameter = id == IntegrationId.Sonarr ? "includeUnknownSeriesItems" : "includeUnknownMovieItems";
         var rows = new List<QueueRow>();
+        var fetched = 0; // records returned, including any that could not be parsed
         var total = 0;
         for (var page = 1; page <= MaximumPages; page++)
         {
@@ -30,24 +31,25 @@ internal sealed class ArrQueuePipeline(IntegrationHttp http)
             }
             catch (IntegrationReadException e)
             {
-                return new(new(service, "unavailable", rows.Count, total, false, Diagnostic(e.Failure)), []);
+                return new(new(service, "unavailable", fetched, total, false, Diagnostic(e.Failure)), []);
             }
             using (document)
             {
                 var root = document.RootElement;
                 if (Count(root, "totalRecords") is not { } reported || !root.TryGetProperty("records", out var records)
                     || records.ValueKind != JsonValueKind.Array)
-                    return new(new(service, "unavailable", rows.Count, total, false, "invalid-response"), []);
+                    return new(new(service, "unavailable", fetched, total, false, "invalid-response"), []);
                 total = reported;
                 foreach (var record in records.EnumerateArray())
                     if (QueueRow.Parse(record) is { } row) rows.Add(row);
-                if (records.GetArrayLength() < PageSize || rows.Count >= total) break;
+                fetched += records.GetArrayLength();
+                if (records.GetArrayLength() < PageSize || fetched >= total) break;
             }
         }
 
         var downloads = rows.GroupBy(row => row.Key, StringComparer.Ordinal)
             .Select(group => Summarize(service, group.ToArray(), now)).ToArray();
-        return new(new(service, "read", rows.Count, total, rows.Count < total, null), downloads);
+        return new(new(service, "read", fetched, total, fetched < total, null), downloads);
     }
 
     private static PipelineDownload Summarize(string service, QueueRow[] rows, DateTimeOffset now)

@@ -83,6 +83,7 @@ internal sealed class GuardedActions
     {
         if (Parse(actionName) is not { } action || !IsEnabled(action)) return (ActionOutcome.Disabled, null);
         var (outcome, view) = await _pipeline.Read(false, cancellationToken);
+        if (outcome == PipelineReadOutcome.Busy && view is null) return (ActionOutcome.Busy, null);
         if (outcome == PipelineReadOutcome.Disabled || view is null) return (ActionOutcome.Disabled, null);
         if (view.Downloads.FirstOrDefault(download => download.Key == key) is not { } download) return (ActionOutcome.NotFound, null);
 

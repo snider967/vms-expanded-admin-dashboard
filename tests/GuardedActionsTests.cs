@@ -138,6 +138,18 @@ internal static class GuardedActionsTests
 
             Check(!File.ReadAllText(Path.Combine(PrivateMediaFiles.Root(temp.FullName), "actions.json")).Contains("key"),
                 "Action settings must not hold credentials.");
+            // A preview while the first pipeline read is still in flight reports busy, not disabled.
+            var blockedServices = new Services { Block = new TaskCompletionSource() };
+            var blockedHttp = new IntegrationHttp(new HttpClient(blockedServices));
+            var blockedPipeline = new PipelineService(temp.FullName, blockedHttp, clock);
+            var blockedActions = new GuardedActions(temp.FullName, blockedPipeline, blockedHttp, clock);
+            var inFlight = blockedPipeline.Read(false, CancellationToken.None);
+            await blockedServices.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Check((await blockedActions.Preview("arr-search", HashA, Admin, CancellationToken.None)).Outcome == ActionOutcome.Busy,
+                "A preview during the first pipeline read must report busy.");
+            blockedServices.Block.SetResult();
+            await inFlight;
+
             Console.WriteLine("Guarded actions: default off, preview-only, user-bound single-use expiring tokens, exact Sonarr/Radarr/qBittorrent requests, start→resume fallback, invalidation, failures, rate limit and audit-before-act passed.");
         }
         finally
@@ -173,6 +185,8 @@ internal static class GuardedActionsTests
         internal List<Write> Writes => AllPosts.Where(post => post.Path != "/api/v2/auth/login").ToList();
         internal bool StartMissing { get; set; }
         internal bool CommandFails { get; set; }
+        internal TaskCompletionSource? Block { get; set; }
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -193,6 +207,11 @@ internal static class GuardedActionsTests
                 return new(HttpStatusCode.OK) { Content = new StringContent(uri.AbsolutePath == "/api/v3/command" ? """{"id":1}""" : "") };
             }
             Check(request.Method == HttpMethod.Get, "Unexpected method.");
+            if (Block is { } block)
+            {
+                Entered.TrySetResult();
+                await block.Task.WaitAsync(cancellationToken);
+            }
             var json = uri.Host switch
             {
                 "sonarr.example" => $$"""{"totalRecords":3,"records":[{"id":1,"downloadId":"{{HashA}}","episodeId":12,"title":"Pack","status":"warning","trackedDownloadStatus":"ok","trackedDownloadState":"downloading","errorMessage":"qBittorrent is reporting missing files"},{"id":2,"downloadId":"{{HashA}}","episodeId":11,"title":"Pack","status":"queued","trackedDownloadStatus":"ok","trackedDownloadState":"downloading"},{"id":5,"title":"No hash","status":"completed","trackedDownloadStatus":"warning","trackedDownloadState":"importBlocked"}]}""",

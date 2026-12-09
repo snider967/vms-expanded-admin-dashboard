@@ -68,7 +68,9 @@ public sealed partial class ScheduledDiagnostics(
                 ct => DashboardSnapshot.UpdateChecks(paths, ct, storage, branches), cancellationToken, waitForSlot: true);
 
             var now = DateTimeOffset.UtcNow;
-            var media = await MediaPipelineReader.Read(services, cancellationToken);
+            // Media conditions only matter when they can be delivered; skip reading the Arr queues otherwise.
+            var media = string.IsNullOrWhiteSpace(webhook) ? new MediaPipelineReader.Snapshot(null, null)
+                : await MediaPipelineReader.Read(services, cancellationToken);
             var (health, notices) = HealthAlerts.Evaluate(state, now, lowObservation, low.Length, mountObservation, signals,
                 HealthDigest.ReadTasks(taskManager), PipelineAlerts.Conditions(media.Polling, media.Pipeline, now));
             var delivery = state.Discord;
