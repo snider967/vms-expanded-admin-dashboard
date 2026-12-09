@@ -1,0 +1,47 @@
+namespace Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools;
+
+// Status of this server's own helper jobs, read from files they already write. Re-reads only when the
+// file changes. Other helpers (config backup, qBittorrent rotation, container watchdog) keep their
+// state in root-only or user-home locations the jellyfin account cannot read, so they are not shown.
+internal sealed class LocalToolsService(TimeProvider clock, Func<string>? coveragePath = null)
+{
+    private readonly object _gate = new();
+    private readonly Func<string> _coveragePath = coveragePath ?? SubtitleCoverage.ConfiguredPath;
+    private (string Path, DateTime Modified, long Length, SubtitleCoverageView View)? _coverage;
+
+    internal sealed record View(SubtitleCoverageView SubtitleCoverage);
+
+    internal View Read()
+    {
+        var path = _coveragePath();
+        var now = clock.GetUtcNow();
+        FileInfo file;
+        try
+        {
+            file = new FileInfo(path);
+            file.Refresh();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return new(SubtitleCoverage.Read(path, now));
+        }
+        lock (_gate)
+        {
+            if (file.Exists && _coverage is { } cached && cached.Path == path && cached.Modified == file.LastWriteTimeUtc
+                && cached.Length == file.Length)
+                return new(cached.View with { Stale = cached.View.GeneratedAt is { } at && now - at > SubtitleCoverage.StaleAfter });
+        }
+        var view = SubtitleCoverage.Read(path, now);
+        if (view.Status == "read")
+            lock (_gate) _coverage = (path, file.LastWriteTimeUtc, file.Length, view);
+        return new(view);
+    }
+
+    internal static string? DigestLine(SubtitleCoverageView coverage) =>
+        coverage is { Status: "read", DiscoveredFiles: { } total, GeneratedAt: { } at }
+            ? FormattableString.Invariant($"Subtitles: {coverage.ExternalCandidates ?? 0:N0} of {total:N0} video files have an external SRT candidate")
+                + (coverage.EmbeddedCandidates is { } embedded ? FormattableString.Invariant($" · {embedded:N0} have an embedded candidate") : "")
+                + " (audit " + at.UtcDateTime.ToString("MMM d HH:mm 'UTC'", System.Globalization.CultureInfo.InvariantCulture)
+                + (coverage.Stale ? ", stale" : "") + ")."
+            : null;
+}

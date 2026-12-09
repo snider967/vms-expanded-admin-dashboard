@@ -50,6 +50,10 @@ Enabled actions appear as buttons on matching downloads in **Downloads**. Every 
 
 No action deletes, removes or blocklists anything.
 
+### Subtitle coverage (local audit)
+
+**Media Management → Subtitle coverage → Read coverage** summarizes the server's own SRT coverage audit, which `jellyfin-srt-audit.service` writes to `/var/lib/jellyfin-srt-audit/coverage.json`. Set `RAD_SRT_COVERAGE_PATH` to an absolute path to read a different file. The summary shows files discovered, how many have an external or embedded SRT candidate, the audit's status counts, and when it ran. It is marked stale after 13 hours. The file is streamed and its per-file records are skipped, so no paths or titles are returned. It is re-read only when the file changes. When readable, the daily digest adds one Subtitles line. Other local helpers (configuration backup, qBittorrent rotation, container watchdog) keep their state in places the jellyfin account cannot read, so they are not shown.
+
 ### Live read-only validation
 
 To check the adapters against real services without installing the plugin, export `RAD_LIVE_<SERVICE>_URL` and `RAD_LIVE_<SERVICE>_KEY` (and `RAD_LIVE_<SERVICE>_USER` for qBittorrent or Gluetun Basic authentication) for the services to check, where `<SERVICE>` is `SONARR`, `RADARR`, `BAZARR`, `PROWLARR`, `SEERR`, `QBITTORRENT` or `GLUETUN`. Then run `dotnet run --project tests/Trends.csproj -c Release -- --live`. Services without variables are skipped. Requests are GET-only, except the qBittorrent login, which runs only when its credentials are supplied. The output lists statuses, versions and counts. It never includes credentials, URLs or response bodies. The exit code is 1 if a configured service fails to authenticate. Add `--pipeline` to read the Sonarr and Radarr queues instead and print download counts by stage, severity and age, without release titles.

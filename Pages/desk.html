@@ -318,6 +318,15 @@
                     <p data-desk="downloads-summary" role="status"></p>
                     <ul class="rad-list" data-desk="downloads-list"></ul>
                 </section>
+                <section class="rad-card rad-section-head">
+                    <div class="rad-top">
+                        <h2>Subtitle coverage</h2>
+                        <button type="button" data-desk="coverage-load">Read coverage</button>
+                    </div>
+                    <p class="rad-muted">Summary from this server's SRT coverage audit job. Counts only. Candidate status does not confirm dialogue, language accuracy or sync.</p>
+                    <p data-desk="coverage-summary" role="status"></p>
+                    <ul class="rad-list" data-desk="coverage-counts"></ul>
+                </section>
             </div>
             <div id="rad-panel-settings" role="tabpanel" aria-labelledby="rad-tab-settings" tabindex="0" data-rad-panel="settings" hidden>
                 <section class="rad-card">
@@ -2079,6 +2088,31 @@ const DeskAnalysis = (() => {
             }
         }
 
+        const coverageProblems = { "not-found": "The audit has not written a coverage file yet.",
+            "permission-denied": "Jellyfin cannot read the coverage file.", "invalid-response": "The coverage file format was not recognized.",
+            "response-limit": "The coverage file is larger than the supported limit.", "read-failed": "The coverage file could not be read." };
+        const numberFormat = new Intl.NumberFormat();
+
+        function renderCoverage(view) {
+            const coverage = view.subtitleCoverage;
+            if (coverage.status !== "read") {
+                status("coverage-summary", coverageProblems[coverage.diagnosticCode] || "Subtitle coverage is unavailable.");
+                field("coverage-counts").replaceChildren();
+                return;
+            }
+            const share = coverage.discoveredFiles ? Math.round(100 * (coverage.externalCandidates || 0) / coverage.discoveredFiles) : 0;
+            status("coverage-summary", [numberFormat.format(coverage.externalCandidates || 0) + " of " + numberFormat.format(coverage.discoveredFiles)
+                + " video files have an external SRT candidate (" + share + "%)",
+                Number.isFinite(coverage.embeddedCandidates) ? numberFormat.format(coverage.embeddedCandidates) + " have an embedded candidate" : null,
+                "Audit " + formatDate(coverage.generatedAt) + (coverage.stale ? " (stale)" : "")].filter(Boolean).join(" · "));
+            field("coverage-counts").replaceChildren(...Object.entries(coverage.statusCounts || {})
+                .sort((left, right) => right[1] - left[1]).map(([name, count]) => {
+                    const item = document.createElement("li");
+                    item.append(row(pipelineLabel(name.replaceAll("_", "-")), numberFormat.format(count) + " files"));
+                    return item;
+                }));
+        }
+
         async function loadPipeline() {
             renderPipeline(await read(pipelinePath + "Status", undefined, 256 * 1024));
         }
@@ -2135,6 +2169,8 @@ const DeskAnalysis = (() => {
         field("pipeline-reload").addEventListener("click", () => runPipeline("pipeline-summary", loadPipeline));
         field("downloads-load").addEventListener("click", () => runPipeline("downloads-summary", () => loadDownloads(Boolean(pipelineDownloads))));
         field("downloads-all").addEventListener("change", () => renderDownloads(pipelineDownloads));
+        field("coverage-load").addEventListener("click", () => runPipeline("coverage-summary", async () =>
+            renderCoverage(await read(pipelinePath + "LocalTools", undefined, 16 * 1024))));
         field("actions-form").addEventListener("submit", event => {
             event.preventDefault();
             void runPipeline("actions-status", async () => {

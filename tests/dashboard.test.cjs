@@ -568,3 +568,38 @@ test("Guarded actions appear only when enabled and applicable, confirm the serve
     const saved = calls.filter(call => call.url.endsWith("Actions/Settings") && call.payload).at(-1);
     assert.deepEqual([...saved.payload.enabled], ["arr-search", "torrent-recheck"], "saved settings keep loaded choices plus the new one");
 });
+
+test("Subtitle coverage shows audit counts, staleness and plain-language unavailability", async () => {
+    const fields = new Map();
+    const listeners = new Map();
+    const makeElement = () => ({ value: "", checked: false, hidden: true, children: [], dataset: {},
+        addEventListener() {}, replaceChildren(...children) { this.children = children; }, querySelectorAll() { return []; },
+        append(...children) { this.children.push(...children); } });
+    const field = name => {
+        if (!fields.has(name)) {
+            const element = makeElement();
+            element.addEventListener = (event, callback) => listeners.set(name + ":" + event, callback);
+            fields.set(name, element);
+        }
+        return fields.get(name);
+    };
+    let response = { subtitleCoverage: { status: "read", generatedAt: "2026-12-09T15:05:00Z", stale: true, discoveredFiles: 8348,
+        externalCandidates: 4109, embeddedCandidates: 812, statusCounts: { external_candidate: 4109, no_candidate: 3427, embedded_only: 812 } } };
+    const isolated = script.slice(script.indexOf('const pipelinePath ='), script.indexOf('async function activate()'));
+    vm.runInNewContext(isolated, {
+        field, pipelineTab: { hidden: false }, pipelineConfig: null, pipelineBusy: false, signal: { aborted: false },
+        status: (key, value) => { field(key).textContent = value; },
+        document: { createElement: makeElement, createDocumentFragment: makeElement },
+        row: (title, detail) => ({ textContent: title + " | " + detail }), bytes: () => "", Intl,
+        formatDate: () => "sampled", problem: error => error.message, console,
+        read: async url => { assert.match(url, /MediaManagement\/LocalTools$/); return response; }
+    });
+    await listeners.get("coverage-load:click")();
+    assert.match(field("coverage-summary").textContent, /^4,109 of 8,348 video files have an external SRT candidate \(49%\) · 812 have an embedded candidate · Audit sampled \(stale\)$/);
+    assert.deepEqual(field("coverage-counts").children.map(item => item.children[0].textContent),
+        ["External candidate | 4,109 files", "No candidate | 3,427 files", "Embedded only | 812 files"]);
+    response = { subtitleCoverage: { status: "unavailable", diagnosticCode: "permission-denied", statusCounts: {} } };
+    await listeners.get("coverage-load:click")();
+    assert.equal(field("coverage-summary").textContent, "Jellyfin cannot read the coverage file.");
+    assert.equal(field("coverage-counts").children.length, 0);
+});

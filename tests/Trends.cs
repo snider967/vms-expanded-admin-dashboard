@@ -135,6 +135,7 @@ try
     await LiveValidationTests.Run();
     await PipelineTests.Run();
     await GuardedActionsTests.Run();
+    LocalToolsTests.Run();
     await HealthDeliveryTests.Run(paths, CreateStub<MediaBrowser.Model.Tasks.ITaskManager>((method, _) =>
         method.Name == "get_ScheduledTasks" ? Array.Empty<MediaBrowser.Model.Tasks.IScheduledTaskWorker>()
             : throw new NotSupportedException(method.Name)));
