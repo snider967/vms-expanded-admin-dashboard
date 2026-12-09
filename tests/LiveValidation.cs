@@ -1,0 +1,68 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Jellyfin.Plugin.RemoteAdminDesk.MediaManagement;
+using Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Adapters;
+
+// Opt-in live check: `dotnet run --project tests/Trends.csproj -- --live`.
+// Runs each production adapter once against services named in environment variables:
+//   RAD_LIVE_<SERVICE>_URL, RAD_LIVE_<SERVICE>_KEY and, for Session/Basic, RAD_LIVE_<SERVICE>_USER.
+// Services without both variables are skipped. Adapters only issue GET requests, except qBittorrent's
+// session login, which runs only when its URL, user and key are all supplied. Output carries statuses,
+// versions and counts only: never credentials, URLs or response bodies.
+internal static class LiveValidation
+{
+    private static readonly JsonSerializerOptions Output = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
+    };
+
+    internal sealed record Result(string Service, string Outcome, IntegrationObservation? Observation);
+
+    internal static async Task<int> Run(TextWriter writer)
+    {
+        var http = IntegrationHttp.Shared;
+        IReadOnlyIntegrationAdapter[] adapters =
+        [
+            new SonarrAdapter(http), new RadarrAdapter(http), new BazarrAdapter(http), new ProwlarrAdapter(http),
+            new SeerrAdapter(http), new QBittorrentAdapter(http), new GluetunAdapter(http)
+        ];
+        var results = new List<Result>();
+        foreach (var adapter in adapters)
+        {
+            var definition = IntegrationRegistry.Resolve(adapter.Id.ToString());
+            var connection = FromEnvironment(definition);
+            if (connection is null)
+            {
+                results.Add(new(definition.Key, "skipped", null));
+                continue;
+            }
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(65));
+            var observation = await adapter.ObserveAsync(connection, budget.Token);
+            results.Add(new(definition.Key, Classify(observation), observation));
+        }
+
+        await writer.WriteLineAsync(JsonSerializer.Serialize(results, Output));
+        return results.Any(result => result.Outcome == "failed") ? 1 : 0;
+    }
+
+    // A configured service passes when it authenticated and every capability was read.
+    internal static string Classify(IntegrationObservation observation) =>
+        observation.Access == AccessStatus.Authenticated && observation.Connectivity == Connectivity.Reachable
+            && observation.Capabilities.All(cap => cap.Status == CapabilityStatus.Available)
+            ? "passed"
+            : observation.Access == AccessStatus.Authenticated ? "partial" : "failed";
+
+    private static IntegrationConnection? FromEnvironment(IntegrationDefinition definition)
+    {
+        var prefix = "RAD_LIVE_" + definition.Key.ToUpperInvariant() + "_";
+        var url = Environment.GetEnvironmentVariable(prefix + "URL");
+        var key = Environment.GetEnvironmentVariable(prefix + "KEY");
+        var user = Environment.GetEnvironmentVariable(prefix + "USER");
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrEmpty(key)) return null;
+        var mode = definition.AuthenticationModes[0];
+        if (mode is Authentication.Session or Authentication.Basic && string.IsNullOrEmpty(user)) return null;
+        return new IntegrationConnection(IntegrationEndpoint.Parse(url), mode,
+            mode is Authentication.Session or Authentication.Basic ? user : null, key);
+    }
+}

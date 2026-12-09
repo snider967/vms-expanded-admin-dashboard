@@ -10,6 +10,12 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Querying;
 
+if (args.Contains("--live"))
+{
+    Environment.ExitCode = await LiveValidation.Run(Console.Out);
+    return;
+}
+
 var directory = Directory.CreateTempSubdirectory("vms-trends-");
 try
 {
@@ -126,6 +132,7 @@ try
     await QBittorrentAdapterTests.Run();
     await GluetunAdapterTests.Run();
     await MediaPollingTests.Run();
+    await LiveValidationTests.Run();
     await HealthDeliveryTests.Run(paths, CreateStub<MediaBrowser.Model.Tasks.ITaskManager>((method, _) =>
         method.Name == "get_ScheduledTasks" ? Array.Empty<MediaBrowser.Model.Tasks.IScheduledTaskWorker>()
             : throw new NotSupportedException(method.Name)));

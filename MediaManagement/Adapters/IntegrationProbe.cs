@@ -92,6 +92,8 @@ internal sealed class IntegrationProbe(IntegrationId id, string prefix, string a
             : _capabilities.All(cap => cap.Status == CapabilityStatus.Unsupported) && identityFailure == ReadFailure.MissingEndpoint
                 ? Compatibility.Unsupported
                 : _capabilities.Any(cap => cap.Status == CapabilityStatus.Incompatible) ? Compatibility.SuspectedIncompatibility : Compatibility.Unknown;
+        if (compatibility == Compatibility.ApparentlyCompatible && TestedVersions.IsTested(id, version))
+            compatibility = Compatibility.Tested;
         return new(id, DateTimeOffset.UtcNow, connectionStatus, access, compatibility,
             health, version, detectedApi ?? (_successfulRead ? apiVersion : null), _capabilities.AsReadOnly(),
             _rateLimited ? "rate-limited" : Diagnostic(identityFailure ?? (_authenticatedRead ? null : _denied)) ?? (version is null && !versionOptional ? "version-unavailable" : null), _retryAfter ?? retryAfter);

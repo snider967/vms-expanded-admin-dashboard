@@ -1819,7 +1819,7 @@ const DeskAnalysis = (() => {
         const pipelinePath = "RemoteAdminDesk/MediaManagement/";
         const serviceNames = { sonarr: "Sonarr", radarr: "Radarr", bazarr: "Bazarr", prowlarr: "Prowlarr",
             seerr: "Seerr", qbittorrent: "qBittorrent", gluetun: "Gluetun" };
-        const pipelineWords = { apparentlyCompatible: "Compatible response",
+        const pipelineWords = { tested: "Tested version", apparentlyCompatible: "Compatible response",
             authorizationFailed: "Insufficient rights", authenticationFailed: "Credentials rejected",
             timedOut: "Timed out", rateLimited: "Rate limited", suspectedIncompatibility: "Possible API change",
             controlReportsVpnRunning: "VPN control reports running", exitIpReported: "Exit IP reported" };
@@ -1832,6 +1832,8 @@ const DeskAnalysis = (() => {
             "endpoint-unsupported": "Check the service URL prefix and supported API version.",
             "invalid-response": "Check the service version or reverse proxy response.",
             "response-limit": "The service response exceeded the monitoring size limit.",
+            "unknown-queue-status": "The queue contains a status this version does not recognize.",
+            "incomplete-indexer-statistics": "Prowlarr omitted some indexer statistics.",
             "redirect-refused": "Enter the final service URL. Redirects are blocked.",
             "destination-denied": "Use a supported service address.",
             "network-unavailable": "Verify that Jellyfin can reach the configured service.",

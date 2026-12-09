@@ -7,7 +7,9 @@ internal sealed class ArrV3Read(IntegrationHttp http)
 {
     private const string Api = "api/v3/";
     private const int SummaryLimit = 256 * 1024;
-    private const int CollectionLimit = 2 * 1024 * 1024;
+    // Full series/movie lists are the only way to count monitored items. Live 2026-12-09: Radarr 747 movies
+    // = 4.3 MB, Sonarr 205 series = 0.9 MB. 16 MiB leaves headroom for roughly 2,500+ movies.
+    private const int CollectionLimit = 16 * 1024 * 1024;
     private const int QueuePageSize = 25;
 
     internal sealed record Service(IntegrationId Id, string CollectionPath, string CollectionCapability,
@@ -62,11 +64,18 @@ internal sealed class ArrV3Read(IntegrationHttp http)
         var warnings = 0;
         var errors = 0;
         var imports = 0;
+        var pending = 0;
         var incompleteStatuses = false;
         var incompleteImports = false;
         foreach (var row in records.EnumerateArray())
         {
             var status = Text(row, "trackedDownloadStatus")?.ToLowerInvariant();
+            if (status is null && IsPendingRow(row))
+            {
+                // Held by a delay profile or waiting for an unavailable client: not yet tracked by a download client.
+                pending++;
+                continue;
+            }
             if (status is not ("ok" or "warning" or "error"))
             {
                 incompleteStatuses = true;
@@ -84,7 +93,12 @@ internal sealed class ArrV3Read(IntegrationHttp http)
         var warningCount = new IntegrationMetric("queueSampleWarnings", warnings);
         var errorCount = new IntegrationMetric("queueSampleErrors", errors);
         if (incompleteImports) return Partial("queue", "unknown-import-state", overall, sample, warningCount, errorCount);
-        return Available("queue", overall, sample, warningCount, errorCount, new("queueSampleImportWarnings", imports));
+        return Available("queue", overall, sample, warningCount, errorCount, new("queueSampleImportWarnings", imports),
+            new("queueSamplePending", pending));
     }
+
+    private static bool IsPendingRow(JsonElement row) =>
+        Text(row, "status")?.ToLowerInvariant() is "delay" or "downloadclientunavailable"
+        && Property(row, "trackedDownloadState").ValueKind is JsonValueKind.Null or JsonValueKind.Undefined;
 
 }

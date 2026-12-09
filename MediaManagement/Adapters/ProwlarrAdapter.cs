@@ -72,14 +72,20 @@ internal sealed class ProwlarrAdapter(IntegrationHttp http, TimeProvider? clock 
     {
         var rows = Property(root, "indexers");
         if (rows.ValueKind != JsonValueKind.Array) return Invalid("statistics");
-        var metrics = new List<IntegrationMetric>(3);
         var data = rows.EnumerateArray().ToArray();
-        AddSum("numberOfQueries", "indexerQueries24h");
-        AddSum("numberOfFailedQueries", "failedIndexerQueries24h");
+        // Prowlarr reports interactive/automatic searches and RSS syncs separately; most Arr traffic is RSS.
+        (string Field, string Metric)[] sums =
+        [
+            ("numberOfQueries", "indexerQueries24h"), ("numberOfFailedQueries", "failedIndexerQueries24h"),
+            ("numberOfRssQueries", "indexerRssQueries24h"), ("numberOfFailedRssQueries", "failedIndexerRssQueries24h"),
+            ("numberOfGrabs", "indexerGrabs24h"), ("numberOfFailedGrabs", "failedIndexerGrabs24h")
+        ];
+        var metrics = new List<IntegrationMetric>(sums.Length + 1);
+        foreach (var (field, metric) in sums) AddSum(field, metric);
         var responseTimes = data.Select(row => Count(row, "averageResponseTime")).ToArray();
         if (responseTimes.Length > 0 && responseTimes.All(time => time is > 0))
             metrics.Add(new("slowestIndexerMeanResponseMs24h", responseTimes.Max()!.Value));
-        return metrics.Count == 3 || data.Length == 0
+        return metrics.Count == sums.Length + 1 || data.Length == 0
             ? new("statistics", CapabilityStatus.Available, metrics)
             : new("statistics", CapabilityStatus.Degraded, metrics, "incomplete-indexer-statistics");
 

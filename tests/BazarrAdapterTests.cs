@@ -12,7 +12,7 @@ internal static class BazarrAdapterTests
         var adapter = new BazarrAdapter(new(http));
         var connection = new IntegrationConnection(new("https://subs.example/subtitles/"), Authentication.ApiKey, null, "mock-key");
         var result = await adapter.ObserveAsync(connection, CancellationToken.None);
-        Check(result.ApplicationVersion == "v1.6.2" && result.Compatibility == Compatibility.ApparentlyCompatible
+        Check(result.ApplicationVersion == "v1.6.2" && result.Compatibility == Compatibility.Tested
             && result.Health == ServiceHealth.Degraded, "Bazarr identity or health mismatch.");
         Check(Metric(result, "subtitles", "wantedEpisodeSubtitles") == 120
             && Metric(result, "subtitles", "wantedMovieSubtitles") == 15

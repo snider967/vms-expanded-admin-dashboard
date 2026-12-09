@@ -17,6 +17,11 @@ internal static class ProwlarrAdapterTests
         Check(Metric(result, "indexers", "enabledIndexers") == 1
             && Metric(result, "indexerStatus", "indexersInBackoff") == 1
             && Metric(result, "statistics", "indexerQueries24h") == 21
+            && Metric(result, "statistics", "indexerRssQueries24h") == 30
+            && Metric(result, "statistics", "failedIndexerRssQueries24h") == 2
+            && Metric(result, "statistics", "indexerGrabs24h") == 4
+            && Metric(result, "statistics", "failedIndexerGrabs24h") == 1
+            && result.Capabilities.Single(cap => cap.Key == "statistics").Status == CapabilityStatus.Available
             && Metric(result, "statistics", "slowestIndexerMeanResponseMs24h") == 275
             && Metric(result, "applications", "applicationsWithSyncConfigured") == 1,
             "Prowlarr capabilities do not match the source statistics.");
@@ -28,7 +33,9 @@ internal static class ProwlarrAdapterTests
             && partial.Capabilities.Single(cap => cap.Key == "indexerStatus").Status == CapabilityStatus.Unsupported
             && Metric(partial, "indexers", "enabledIndexers") == 1
             && Metric(partial, "applications", "configuredApplications") == 1
-            && Metric(partial, "applications", "applicationsWithSyncConfigured") is null,
+            && Metric(partial, "applications", "applicationsWithSyncConfigured") is null
+            && partial.Capabilities.Single(cap => cap.Key == "statistics") is { Status: CapabilityStatus.Degraded, DiagnosticCode: "incomplete-indexer-statistics" }
+            && Metric(partial, "statistics", "indexerQueries24h") == 21 && Metric(partial, "statistics", "indexerRssQueries24h") is null,
             "Unsupported and changed Prowlarr capabilities were not scoped correctly.");
         Console.WriteLine("Prowlarr mock health, indexers, bounded statistics, application configuration and partial compatibility passed.");
     }
@@ -67,7 +74,8 @@ internal static class ProwlarrAdapterTests
                 "health" => "[]",
                 "indexer" => """[{"enable":true,"fields":["sensitive-fixture-value"]},{"enable":false}]""",
                 "indexerstatus" => """[{"mostRecentFailure":"2026-11-24T11:58:00Z","disabledTill":"2026-11-24T12:15:00Z"},{"mostRecentFailure":null,"disabledTill":null}]""",
-                "indexerstats" => """{"indexers":[{"numberOfQueries":9,"numberOfFailedQueries":1,"averageResponseTime":85},{"numberOfQueries":12,"numberOfFailedQueries":3,"averageResponseTime":275}]}""",
+                "indexerstats" when Partial => """{"indexers":[{"numberOfQueries":9,"numberOfFailedQueries":1,"averageResponseTime":85},{"numberOfQueries":12,"numberOfFailedQueries":3,"averageResponseTime":275}]}""",
+                "indexerstats" => """{"indexers":[{"numberOfQueries":9,"numberOfFailedQueries":1,"numberOfRssQueries":10,"numberOfFailedRssQueries":0,"numberOfGrabs":1,"numberOfFailedGrabs":0,"averageResponseTime":85},{"numberOfQueries":12,"numberOfFailedQueries":3,"numberOfRssQueries":20,"numberOfFailedRssQueries":2,"numberOfGrabs":3,"numberOfFailedGrabs":1,"averageResponseTime":275}]}""",
                 "applications" => Partial ? """[{"enable":true,"syncLevel":"future"}]""" : """[{"enable":true,"syncLevel":"fullSync"}]""",
                 _ => throw new InvalidOperationException("Unexpected Prowlarr route.")
             };

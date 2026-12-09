@@ -19,6 +19,12 @@ Open **Settings → Media Management** to opt in to read-only monitoring. Enable
 Existing diagnostic and notification settings continue to use their established configuration. A pre-existing Sonarr or Radarr connection is separate from the optional pipeline settings.
 
 
+### Live read-only validation
+
+To check the adapters against real services without installing the plugin, export `RAD_LIVE_<SERVICE>_URL` and `RAD_LIVE_<SERVICE>_KEY` (and `RAD_LIVE_<SERVICE>_USER` for qBittorrent or Gluetun Basic authentication) for the services to check, where `<SERVICE>` is `SONARR`, `RADARR`, `BAZARR`, `PROWLARR`, `SEERR`, `QBITTORRENT` or `GLUETUN`. Then run `dotnet run --project tests/Trends.csproj -c Release -- --live`. Services without variables are skipped. Requests are GET-only, except the qBittorrent login, which runs only when its credentials are supplied. The output lists statuses, versions and counts. It never includes credentials, URLs or response bodies. The exit code is 1 if a configured service fails to authenticate.
+
+Versions whose capabilities all read successfully in live validation are reported as **Tested**: Sonarr 4.0, Radarr 6.4, Bazarr 1.6 and Prowlarr 2.5. Other versions that respond correctly are reported as compatible responses.
+
 ## Build and use in staging
 
 With a .NET 10 SDK, Python 3 and NuGet access, run from this directory:

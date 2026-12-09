@@ -388,3 +388,11 @@ test("Media Management UI uses the saved cache and clears secret inputs after lo
     assert.equal(field("pipeline-secret").value, "");
     assert.match(field("pipeline-config-status").textContent, /saved/);
 });
+
+test("Media Management labels live-validated versions and new queue and indexer diagnostics", () => {
+    const words = html.slice(html.indexOf("const pipelineWords"), html.indexOf("const pipelineLabel"));
+    assert.match(words, /tested: "Tested version"/);
+    const diagnostics = html.slice(html.indexOf("const pipelineDiagnostics"), html.indexOf("function resetPipelineSecrets"));
+    for (const code of ["unknown-queue-status", "incomplete-indexer-statistics", "response-limit"])
+        assert.ok(diagnostics.includes(`"${code}"`), `missing explanation for ${code}`);
+});

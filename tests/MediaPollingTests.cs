@@ -27,6 +27,10 @@ internal static class MediaPollingTests
             Check(initial is { Enabled: true, PersistenceAvailable: true }
                 && initial.Services.Length == 2 && sonarr.Calls == 1 && radarr.Calls == 1,
                 "Optional configuration did not start independent polling.");
+            var recovery = Path.Combine(PrivateMediaFiles.Root(temp.FullName), "state", "recovery.sqlite");
+            Check(File.Exists(recovery) && (OperatingSystem.IsWindows() || File.GetUnixFileMode(recovery) == (UnixFileMode.UserRead | UnixFileMode.UserWrite)),
+                "The first successful save did not create a private recovery backup.");
+            var firstBackup = File.GetLastWriteTimeUtc(recovery);
             _ = polling.CachedView();
             await polling.PollDue(CancellationToken.None);
             Check(sonarr.Calls == 1 && radarr.Calls == 1, "Warm cache or cadence caused another acquisition.");
@@ -45,6 +49,18 @@ internal static class MediaPollingTests
                 && failed.NextPollAt >= clock.Now.AddMinutes(5) && radarr.Calls == 2, "Partial outage lost cached information, backoff or isolation.");
             Check(await polling.Refresh(IntegrationId.Sonarr, manual: true, CancellationToken.None) == RefreshOutcome.Busy,
                 "Manual refresh bypassed backoff.");
+            Check(File.GetLastWriteTimeUtc(recovery) == firstBackup, "The recovery backup was rewritten before its daily interval.");
+            File.SetLastWriteTimeUtc(recovery, firstBackup.AddDays(-2));
+            clock.Now = clock.Now.Add(MediaPolling.RecoveryBackupInterval);
+            Check(await polling.Refresh(IntegrationId.Radarr, manual: true, CancellationToken.None) == RefreshOutcome.Completed
+                && File.GetLastWriteTimeUtc(recovery) > firstBackup.AddDays(-2), "The recovery backup was not refreshed after its daily interval.");
+            using (var check = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={recovery};Mode=ReadOnly;Pooling=False"))
+            {
+                check.Open();
+                using var count = check.CreateCommand();
+                count.CommandText = "SELECT count(*) FROM integration_state";
+                Check((long)count.ExecuteScalar()! == 2, "The recovery backup does not contain both services.");
+            }
 
             using (var afterRestart = new MediaPolling(temp.FullName, [sonarr, radarr], clock))
             {

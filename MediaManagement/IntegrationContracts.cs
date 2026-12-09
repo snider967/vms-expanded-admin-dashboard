@@ -32,6 +32,24 @@ internal static class IntegrationRegistry
         ?? throw new InvalidMediaSettingsException("Unknown integration.");
 }
 
+// Versions whose every capability was read successfully against a real service. Matching is by
+// major.minor so patch releases inherit the result; anything else stays "apparently compatible".
+// Live validation 2026-12-09: Sonarr 4.0.20.3014, Radarr 6.4.4.10685, Bazarr 1.6.2, Prowlarr 2.5.2.5491.
+internal static class TestedVersions
+{
+    private static readonly IReadOnlyDictionary<IntegrationId, string[]> Prefixes = new Dictionary<IntegrationId, string[]>
+    {
+        [IntegrationId.Sonarr] = ["4.0."],
+        [IntegrationId.Radarr] = ["6.4."],
+        [IntegrationId.Bazarr] = ["1.6."],
+        [IntegrationId.Prowlarr] = ["2.5."]
+    };
+
+    internal static bool IsTested(IntegrationId id, string? version) =>
+        version is not null && Prefixes.TryGetValue(id, out var prefixes)
+        && prefixes.Any(prefix => version.TrimStart('v', 'V').StartsWith(prefix, StringComparison.Ordinal));
+}
+
 // Adapter output contains only explicitly selected observations. Never include raw payloads or exceptions.
 internal sealed record IntegrationMetric(string Name, double Value);
 internal sealed record CapabilityObservation(

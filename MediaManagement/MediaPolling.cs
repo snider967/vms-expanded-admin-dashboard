@@ -12,6 +12,8 @@ internal sealed class MediaPolling : BackgroundService
 {
     private const int ParallelLimit = 2;
     private static readonly TimeSpan ConfigurationRetry = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan RecoveryBackupInterval = TimeSpan.FromHours(24);
+    private DateTimeOffset? _lastRecoveryBackup;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly SemaphoreSlim _slots = new(ParallelLimit, ParallelLimit);
@@ -290,6 +292,7 @@ internal sealed class MediaPolling : BackgroundService
                         _persistenceAvailable = true;
                     }
                     catch (Exception e) when (StorageFailure(e)) { _persistenceAvailable = false; }
+                    if (_persistenceAvailable) RefreshRecoveryBackup();
                 }
                 return RefreshOutcome.Completed;
             }
@@ -303,6 +306,20 @@ internal sealed class MediaPolling : BackgroundService
                 _slots.Release();
             }
         }
+    }
+
+    // Keep a verified copy of the operational database beside it: once after each start, then daily.
+    // Losing it is not fatal (observations are re-collected), so failures only mark persistence degraded.
+    private void RefreshRecoveryBackup()
+    {
+        var now = _clock.GetUtcNow();
+        lock (_gate)
+        {
+            if (_lastRecoveryBackup is { } last && now - last < RecoveryBackupInterval) return;
+            _lastRecoveryBackup = now;
+        }
+        try { _store.CreateRecoveryBackup(); }
+        catch (Exception e) when (StorageFailure(e)) { _persistenceAvailable = false; }
     }
 
     private void UpdateSchedule(State state, IntegrationObservation latest, bool usable)
