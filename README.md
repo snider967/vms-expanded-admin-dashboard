@@ -23,6 +23,16 @@ Existing diagnostic and notification settings continue to use their established 
 
 **Media Management → Downloads → Check downloads** reads the Sonarr and Radarr queues and groups queue rows by download, so a season pack with one row per episode appears once. Each download shows its stage: waiting (delay profile or client), downloading, fetching metadata, stalled, files missing in qBittorrent, importing, import needs attention, failed or warning. Problems are listed first, then downloads that need attention. Healthy downloads are hidden unless **Show healthy downloads** is selected. When qBittorrent is configured, its state, progress, speed and seeds are added by torrent hash. The view reads up to 2,000 queue rows per service, says when a queue was truncated, and is cached for a minute. Forced refreshes are spaced at least 15 seconds apart. It is built on request, kept only in memory and administrator-only, and is not part of the shareable snapshot. Requests are GET-only, apart from the qBittorrent login.
 
+### Media alerts and digest
+
+When Media Management is enabled, the Diagnostic Scan also checks Media Management and sends these to the diagnostics webhook, each at most once every 12 hours:
+- a service that rejected its saved credentials
+- a service with no usable data for 30 minutes
+- Prowlarr indexers temporarily disabled after failures (from an observation less than 2 hours old)
+- downloads that have had problems for more than a day, with a count per stage
+
+The daily digest gains a Media section with each service's state and the download counts. It reads the services only when a digest is actually due. Discord messages contain service names and counts only, never release titles, Arr status text, URLs or credentials. The scan and digest reuse the Downloads view's one-minute cache. If Media Management cannot be read, they continue without it.
+
 ### Live read-only validation
 
 To check the adapters against real services without installing the plugin, export `RAD_LIVE_<SERVICE>_URL` and `RAD_LIVE_<SERVICE>_KEY` (and `RAD_LIVE_<SERVICE>_USER` for qBittorrent or Gluetun Basic authentication) for the services to check, where `<SERVICE>` is `SONARR`, `RADARR`, `BAZARR`, `PROWLARR`, `SEERR`, `QBITTORRENT` or `GLUETUN`. Then run `dotnet run --project tests/Trends.csproj -c Release -- --live`. Services without variables are skipped. Requests are GET-only, except the qBittorrent login, which runs only when its credentials are supplied. The output lists statuses, versions and counts. It never includes credentials, URLs or response bodies. The exit code is 1 if a configured service fails to authenticate. Add `--pipeline` to read the Sonarr and Radarr queues instead and print download counts by stage, severity and age, without release titles.

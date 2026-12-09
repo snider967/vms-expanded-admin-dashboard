@@ -54,6 +54,8 @@ internal static class LiveValidation
         var reader = new ArrQueuePipeline(IntegrationHttp.Shared);
         var now = DateTimeOffset.UtcNow;
         var failed = false;
+        var sources = new List<PipelineSource>();
+        var all = new List<PipelineDownload>();
         foreach (var id in new[] { IntegrationId.Sonarr, IntegrationId.Radarr })
         {
             var connection = FromEnvironment(IntegrationRegistry.Resolve(id.ToString()));
@@ -61,6 +63,8 @@ internal static class LiveValidation
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var result = await reader.Read(id, connection, now, budget.Token);
             failed |= result.Source.Status != "read";
+            sources.Add(result.Source);
+            all.AddRange(result.Downloads);
             var summary = new
             {
                 result.Source,
@@ -73,6 +77,14 @@ internal static class LiveValidation
             };
             await writer.WriteLineAsync(JsonSerializer.Serialize(summary, Output));
         }
+        // What the diagnostic scan and digest would send (counts only; nothing is sent here).
+        var view = new PipelineView(now, sources.ToArray(), new Dictionary<string, int>(), new Dictionary<string, int>(), all.ToArray());
+        var preview = new
+        {
+            Alerts = PipelineAlerts.Conditions(null, view, now).Select(notice => notice.Text),
+            Digest = PipelineAlerts.DigestLines(new MediaPolling.PollingView(true, true, true, []), view, now)
+        };
+        await writer.WriteLineAsync(JsonSerializer.Serialize(preview, Output));
         return failed ? 1 : 0;
     }
 

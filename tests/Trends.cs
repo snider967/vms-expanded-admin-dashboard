@@ -137,6 +137,9 @@ try
     await HealthDeliveryTests.Run(paths, CreateStub<MediaBrowser.Model.Tasks.ITaskManager>((method, _) =>
         method.Name == "get_ScheduledTasks" ? Array.Empty<MediaBrowser.Model.Tasks.IScheduledTaskWorker>()
             : throw new NotSupportedException(method.Name)));
+    await PipelineAlertsTests.Run(paths, CreateStub<MediaBrowser.Model.Tasks.ITaskManager>((method, _) =>
+        method.Name == "get_ScheduledTasks" ? Array.Empty<MediaBrowser.Model.Tasks.IScheduledTaskWorker>()
+            : throw new NotSupportedException(method.Name)));
 }
 finally
 {

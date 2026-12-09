@@ -13,7 +13,8 @@ internal static class HealthAlerts
     internal sealed record Notice(string Key, string Text);
 
     internal static (State State, Notice[] Notices) Evaluate(DeskState.Diagnostics previous, DateTimeOffset now,
-        bool? lowSpace, int lowVolumes, bool? missingMount, LogSignal[] logSignals, HealthDigest.TaskObservation[] tasks)
+        bool? lowSpace, int lowVolumes, bool? missingMount, LogSignal[] logSignals, HealthDigest.TaskObservation[] tasks,
+        IReadOnlyList<Notice>? mediaConditions = null)
     {
         var prior = previous.Health ?? new State([], [], []);
         var recent = prior.RecentTranscodes.Concat(logSignals.Where(signal => signal.IsTranscode))
@@ -51,6 +52,8 @@ internal static class HealthAlerts
             Add("transcode", $"{recent.Length} distinct FFmpeg failure signals were observed in the past hour. Check playback troubleshooting.");
         if (failed.Count > 0)
             Add("task", "Repeated task failures observed: " + string.Join(", ", failed) + ". Check Jellyfin Scheduled Tasks.");
+        // Media Management conditions share the per-key 12-hour repeat interval.
+        foreach (var condition in mediaConditions ?? []) Add(condition.Key, condition.Text);
 
         return (prior with { RecentTranscodes = recent, Tasks = streaks.ToArray() }, notices.ToArray());
     }

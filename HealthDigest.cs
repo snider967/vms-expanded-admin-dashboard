@@ -1,10 +1,11 @@
 using System.Globalization;
 using MediaBrowser.Common.Configuration;
+using Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Pipeline;
 using MediaBrowser.Model.Tasks;
 
 namespace Jellyfin.Plugin.RemoteAdminDesk;
 
-public sealed class ScheduledHealthDigest(IApplicationPaths paths, ITaskManager taskManager) : IScheduledTask
+public sealed class ScheduledHealthDigest(IApplicationPaths paths, ITaskManager taskManager, IServiceProvider? services = null) : IScheduledTask
 {
     private static readonly SemaphoreSlim DeliveryGate = new(1, 1);
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(3);
@@ -21,7 +22,11 @@ public sealed class ScheduledHealthDigest(IApplicationPaths paths, ITaskManager 
         if (!DeliveryGate.Wait(0, cancellationToken)) return;
         try
         {
-            await DeliverAsync(paths, taskManager, DateTimeOffset.UtcNow, DeskDiscord.Send, cancellationToken);
+            await DeliverAsync(paths, taskManager, DateTimeOffset.UtcNow, DeskDiscord.Send, cancellationToken, async token =>
+            {
+                var media = await MediaPipelineReader.Read(services, token);
+                return PipelineAlerts.DigestLines(media.Polling, media.Pipeline, DateTimeOffset.UtcNow);
+            });
             progress.Report(100);
         }
         finally
@@ -32,24 +37,29 @@ public sealed class ScheduledHealthDigest(IApplicationPaths paths, ITaskManager 
 
     // The scheduled task owns the delivery gate while this operation is in flight.
     internal static async Task DeliverAsync(IApplicationPaths paths, ITaskManager taskManager, DateTimeOffset now,
-        Func<string?, string, CancellationToken, Task<string>> send, CancellationToken ct)
+        Func<string?, string, CancellationToken, Task<string>> send, CancellationToken ct,
+        Func<CancellationToken, Task<string[]>>? mediaLines = null)
     {
-        var (previous, webhook, content) = await DeskProbes.Run<(DeskState.HealthDigestDelivery?, string?, string?)>(DeskProbes.StateGate, Budget, token =>
+        var (previous, webhook, due) = await DeskProbes.Run<(DeskState.HealthDigestDelivery?, string?, bool)>(DeskProbes.StateGate, Budget, token =>
         {
             var delivery = DeskState.ReadHealthDigest(paths, token);
             var settings = DeskSettings.Read(paths.DataPath, token);
             var url = DeskSettings.Effective(DeskDiscord.DiagnosticsVariable, settings.DiagnosticsWebhook);
-            if (string.IsNullOrWhiteSpace(url) || delivery?.SentOn >= DateOnly.FromDateTime(now.UtcDateTime))
-                return (delivery, url, null);
+            return (delivery, url, !string.IsNullOrWhiteSpace(url) && !(delivery?.SentOn >= DateOnly.FromDateTime(now.UtcDateTime)));
+        }, ct, waitForSlot: true);
+        if (!due) return;
 
+        // Read Media Management only when a digest is due, and outside the state gate: it may contact the Arr services.
+        var media = mediaLines is null ? [] : await mediaLines(ct);
+        var content = await DeskProbes.Run(DeskProbes.StateGate, Budget, token =>
+        {
             var diagnostics = DeskState.ReadDiagnostics(paths, token);
             var checks = DashboardSnapshot.ReadChecks(paths, token);
             var samples = DashboardSnapshot.MergeStorageHistory(checks, diagnostics);
-            return (delivery, url, HealthDigest.Format(now, diagnostics.LastScanAt,
+            return HealthDigest.Format(now, diagnostics.LastScanAt,
                 DashboardSnapshot.CapacityHistory(samples, now), DiagnosticIncidents.Read(paths, token),
-                HealthDigest.ReadTasks(taskManager)));
+                HealthDigest.ReadTasks(taskManager), media);
         }, ct, waitForSlot: true);
-        if (content is null) return;
 
         var status = await send(webhook, content, ct);
         var delivery = DeskState.RecordDelivery(previous?.Delivery, status);
@@ -86,7 +96,8 @@ internal static class HealthDigest
     }
 
     internal static string Format(DateTimeOffset now, DateTimeOffset? lastScan,
-        DashboardSnapshot.Capacity[] volumes, DiagnosticIncidents.Incident[] incidents, TaskObservation[] tasks)
+        DashboardSnapshot.Capacity[] volumes, DiagnosticIncidents.Incident[] incidents, TaskObservation[] tasks,
+        IReadOnlyList<string>? media = null)
     {
         var since = now.AddDays(-1);
         var open = incidents.Count(incident => incident.ResolvedAt is null);
@@ -110,6 +121,7 @@ internal static class HealthDigest
         if (volumes.Length > 4)
             lines.Add(FormattableString.Invariant($"• {volumes.Length - 4} more tracked volume(s) in the dashboard."));
 
+        lines.AddRange(media ?? []);
         lines.Add("Tasks: " + string.Join(" · ", tasks.Select(task => task.Label + " "
             + (task.Status switch
             {

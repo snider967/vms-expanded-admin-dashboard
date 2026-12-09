@@ -8,12 +8,16 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Tasks;
+using Jellyfin.Plugin.RemoteAdminDesk.MediaManagement;
+using Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Pipeline;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.RemoteAdminDesk;
 
 public sealed partial class ScheduledDiagnostics(
-    ILibraryManager library, IApplicationPaths paths, ILogger<ScheduledDiagnostics> logger, ITaskManager taskManager) : IScheduledTask
+    ILibraryManager library, IApplicationPaths paths, ILogger<ScheduledDiagnostics> logger, ITaskManager taskManager,
+    IServiceProvider? services = null) : IScheduledTask
 {
     private static readonly SemaphoreSlim ScanGate = new(1, 1);
     private static readonly TimeSpan ProbeBudget = TimeSpan.FromSeconds(3);
@@ -64,8 +68,9 @@ public sealed partial class ScheduledDiagnostics(
                 ct => DashboardSnapshot.UpdateChecks(paths, ct, storage, branches), cancellationToken, waitForSlot: true);
 
             var now = DateTimeOffset.UtcNow;
+            var media = await MediaPipelineReader.Read(services, cancellationToken);
             var (health, notices) = HealthAlerts.Evaluate(state, now, lowObservation, low.Length, mountObservation, signals,
-                HealthDigest.ReadTasks(taskManager));
+                HealthDigest.ReadTasks(taskManager), PipelineAlerts.Conditions(media.Polling, media.Pipeline, now));
             var delivery = state.Discord;
             var sent = false;
             if (notices.Length > 0 && !string.IsNullOrWhiteSpace(webhook))
