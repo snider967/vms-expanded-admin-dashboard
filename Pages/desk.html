@@ -306,6 +306,18 @@
                     <p data-desk="pipeline-jellyfin" class="rad-muted"></p>
                 </section>
                 <div class="rad-grid rad-section-head" data-desk="pipeline-services"></div>
+                <section class="rad-card rad-section-head">
+                    <div class="rad-top">
+                        <h2>Downloads</h2>
+                        <div class="rad-controls">
+                            <button type="button" data-desk="downloads-load">Check downloads</button>
+                            <label><input type="checkbox" data-desk="downloads-all"> Show healthy downloads</label>
+                        </div>
+                    </div>
+                    <p class="rad-muted">Reads the Sonarr and Radarr queues, grouped by download. qBittorrent state is added when it is configured. Results are cached for a minute.</p>
+                    <p data-desk="downloads-summary" role="status"></p>
+                    <ul class="rad-list" data-desk="downloads-list"></ul>
+                </section>
             </div>
             <div id="rad-panel-settings" role="tabpanel" aria-labelledby="rad-tab-settings" tabindex="0" data-rad-panel="settings" hidden>
                 <section class="rad-card">
@@ -1938,6 +1950,73 @@ const DeskAnalysis = (() => {
             output.replaceChildren(content);
         }
 
+        let pipelineDownloads;
+        const stageWords = { pending: "Waiting (delay profile or client)", downloading: "Downloading",
+            fetchingMetadata: "Fetching metadata", stalled: "Stalled", missingFiles: "Files missing in qBittorrent",
+            importWaiting: "Importing", importBlocked: "Import needs attention", failed: "Failed", warning: "Warning" };
+        const severityWords = { problem: "Problem", attention: "Needs attention", info: "OK" };
+
+        const transferRate = value => value >= 1024 ** 2 ? (value / 1024 ** 2).toFixed(1) + " MiB/s"
+            : Math.max(1, Math.round(value / 1024)) + " KiB/s";
+
+        function ageText(value, now) {
+            if (!value) return null;
+            const hours = (now - Date.parse(value)) / 3_600_000;
+            if (!Number.isFinite(hours) || hours < 0) return null;
+            return hours < 48 ? Math.round(hours) + " h old" : Math.round(hours / 24) + " days old";
+        }
+
+        function renderDownloads(view) {
+            if (!view) return;
+            pipelineDownloads = view;
+            const showAll = field("downloads-all").checked;
+            const now = Date.parse(view.generatedAt);
+            const unavailable = view.sources.filter(source => source.status !== "read")
+                .map(source => (serviceNames[source.service] || source.service) + " unavailable"
+                    + (pipelineDiagnostics[source.diagnosticCode] ? " (" + pipelineDiagnostics[source.diagnosticCode] + ")" : ""));
+            const truncated = view.sources.filter(source => source.truncated)
+                .map(source => (serviceNames[source.service] || source.service) + " queue truncated at " + source.rows + " of " + source.totalRecords + " rows");
+            const counts = view.severityCounts || {};
+            status("downloads-summary", [view.downloads.length + " download" + (view.downloads.length === 1 ? "" : "s"),
+                (counts.problem || 0) + " with problems", (counts.attention || 0) + " needing attention",
+                ...unavailable, ...truncated, "Checked " + formatDate(view.generatedAt)].join(" · "));
+            const items = document.createDocumentFragment();
+            for (const download of view.downloads) {
+                if (!showAll && download.severity === "info") continue;
+                const torrent = download.torrent;
+                const item = document.createElement("li");
+                item.dataset.severity = download.severity;
+                item.append(row((severityWords[download.severity] || download.severity) + " · " + download.title, [
+                    serviceNames[download.service] || download.service,
+                    stageWords[download.stage] || pipelineLabel(download.stage),
+                    download.items > 1 ? download.items + " queue items" : null,
+                    ageText(download.added, now),
+                    Number.isFinite(download.size) && download.size > 0 ? bytes(download.size) : null,
+                    torrent ? "qBittorrent " + pipelineLabel(torrent.state) + " " + Math.round(torrent.progress * 100) + "%"
+                        + (torrent.downloadBytesPerSecond > 0 ? " at " + transferRate(torrent.downloadBytesPerSecond) : "")
+                        + (Number.isFinite(torrent.seeds) ? ", " + torrent.seeds + " seeds" : "") : null,
+                    download.detail
+                ].filter(Boolean).join(" · ")));
+                items.append(item);
+            }
+            if (!items.childNodes.length) {
+                const item = document.createElement("li");
+                item.textContent = view.downloads.length ? "No downloads need attention." : "The queues are empty.";
+                items.append(item);
+            }
+            field("downloads-list").replaceChildren(items);
+        }
+
+        async function loadDownloads(refresh) {
+            try {
+                renderDownloads(await read(pipelinePath + "Pipeline", refresh ? { refresh: true } : undefined, 4 * 1024 * 1024,
+                    undefined, "GET", 100_000));
+            } catch (error) {
+                if (error.status === 409) throw Object.assign(new Error("Enable Media Management with Sonarr or Radarr polling to check downloads."), { status: 0 });
+                throw error;
+            }
+        }
+
         async function loadPipeline() {
             renderPipeline(await read(pipelinePath + "Status", undefined, 256 * 1024));
         }
@@ -1991,6 +2070,8 @@ const DeskAnalysis = (() => {
 
         field("pipeline-config-load").addEventListener("click", () => runPipeline("pipeline-config-status", loadPipelineSettings));
         field("pipeline-reload").addEventListener("click", () => runPipeline("pipeline-summary", loadPipeline));
+        field("downloads-load").addEventListener("click", () => runPipeline("downloads-summary", () => loadDownloads(Boolean(pipelineDownloads))));
+        field("downloads-all").addEventListener("change", () => renderDownloads(pipelineDownloads));
         field("pipeline-settings").addEventListener("click", () => {
             selectTab(tabs.find(tab => tab.dataset.radTab === "settings"), true);
             void runPipeline("pipeline-config-status", loadPipelineSettings);

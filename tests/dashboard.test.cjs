@@ -396,3 +396,85 @@ test("Media Management labels live-validated versions and new queue and indexer 
     for (const code of ["unknown-queue-status", "incomplete-indexer-statistics", "response-limit"])
         assert.ok(diagnostics.includes(`"${code}"`), `missing explanation for ${code}`);
 });
+
+test("Downloads lists problem downloads first, hides healthy ones until asked, and uses text-only rendering", async () => {
+    const calls = [];
+    const fields = new Map();
+    const listeners = new Map();
+    const makeElement = () => ({
+        value: "", checked: false, hidden: true, children: [], childNodes: [], dataset: {},
+        addEventListener(event, callback) { this[event] = callback; },
+        replaceChildren(...children) { this.children = children.flatMap(child => child.children?.length ? child.children : [child]); },
+        querySelectorAll() { return []; },
+        append(...children) { this.children.push(...children); this.childNodes.push(...children); }
+    });
+    const field = name => {
+        if (!fields.has(name)) {
+            const element = makeElement();
+            element.addEventListener = (event, callback) => listeners.set(name + ":" + event, callback);
+            fields.set(name, element);
+        }
+        return fields.get(name);
+    };
+    const view = {
+        generatedAt: "2026-12-09T16:00:00Z",
+        sources: [{ service: "sonarr", status: "read", rows: 2000, totalRecords: 2400, truncated: true },
+            { service: "radarr", status: "unavailable", rows: 0, totalRecords: 0, truncated: false, diagnosticCode: "authentication-failed" }],
+        severityCounts: { problem: 1, attention: 1, info: 1 },
+        downloads: [
+            { service: "sonarr", key: "a".repeat(40), title: "<img src=x onerror=alert(1)> Show S01", items: 12, stage: "missingFiles",
+                severity: "problem", added: "2026-10-08T16:00:00Z", size: 20 * gib, detail: "qBittorrent is reporting missing files",
+                torrent: { state: "missingFiles", progress: 0.5, downloadBytesPerSecond: 0, seeds: 0 } },
+            { service: "radarr", key: "b".repeat(40), title: "Movie 2026", items: 1, stage: "stalled", severity: "attention",
+                added: "2026-12-09T10:00:00Z", detail: "The download is stalled with no connections",
+                torrent: { state: "stalledDL", progress: 0.1, downloadBytesPerSecond: 3 * 1024 * 1024, seeds: 2 } },
+            { service: "sonarr", key: "c".repeat(40), title: "Healthy S02E01", items: 1, stage: "downloading", severity: "info" }
+        ]
+    };
+    let reject = false;
+    const isolated = script.slice(script.indexOf('const pipelinePath ='), script.indexOf('async function activate()'));
+    const harness = {
+        field, pipelineTab: { hidden: false }, pipelineConfig: null, pipelineBusy: false, signal: { aborted: false },
+        status: (key, value) => { field(key).textContent = value; },
+        document: { createElement: makeElement, createDocumentFragment: makeElement },
+        row: (title, detail) => ({ textContent: title + " | " + detail }),
+        bytes: value => (value / gib).toFixed(1) + " GiB",
+        formatDate: () => "sampled", problem: error => error.message, console,
+        read: async (url, params, max, payload, method) => {
+            calls.push({ url, params, max, method });
+            if (reject) throw Object.assign(new Error("conflict"), { status: 409 });
+            return view;
+        }
+    };
+    vm.runInNewContext(isolated, harness);
+    await listeners.get("downloads-load:click")();
+    assert.match(calls[0].url, /MediaManagement\/Pipeline$/);
+    assert.equal(calls[0].params, undefined);
+    assert.equal(calls[0].method, "GET");
+    let items = field("downloads-list").children;
+    assert.equal(items.length, 2);
+    assert.equal(items[0].dataset.severity, "problem");
+    const first = items[0].children[0].textContent;
+    assert.match(first, /^Problem · <img src=x onerror=alert\(1\)> Show S01 \| Sonarr · Files missing in qBittorrent · 12 queue items · 62 days old · 20\.0 GiB · qBittorrent Missing Files 50%/);
+    assert.match(items[1].children[0].textContent, /Needs attention · Movie 2026 .*6 h old.*at 3\.0 MiB\/s, 2 seeds/);
+    const summary = field("downloads-summary").textContent;
+    assert.match(summary, /^3 downloads · 1 with problems · 1 needing attention/);
+    assert.match(summary, /Radarr unavailable \(Check the saved credentials\.\)/);
+    assert.match(summary, /Sonarr queue truncated at 2000 of 2400 rows/);
+
+    field("downloads-all").checked = true;
+    listeners.get("downloads-all:change")();
+    items = field("downloads-list").children;
+    assert.equal(items.length, 3);
+    assert.match(items[2].children[0].textContent, /^OK · Healthy S02E01/);
+
+    await listeners.get("downloads-load:click")();
+    assert.deepEqual({ ...calls[1].params }, { refresh: true });
+
+    reject = true;
+    await listeners.get("downloads-load:click")();
+    assert.match(field("downloads-summary").textContent, /Enable Media Management with Sonarr or Radarr polling/);
+
+    const renderer = script.slice(script.indexOf("function renderDownloads"), script.indexOf("async function loadDownloads"));
+    assert.ok(!renderer.includes("innerHTML"), "download rows must be rendered as text");
+});

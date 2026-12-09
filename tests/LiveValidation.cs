@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Jellyfin.Plugin.RemoteAdminDesk.MediaManagement;
 using Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Adapters;
+using Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Pipeline;
 
 // Opt-in live check: `dotnet run --project tests/Trends.csproj -- --live`.
 // Runs each production adapter once against services named in environment variables:
@@ -44,6 +45,35 @@ internal static class LiveValidation
 
         await writer.WriteLineAsync(JsonSerializer.Serialize(results, Output));
         return results.Any(result => result.Outcome == "failed") ? 1 : 0;
+    }
+
+    // `-- --live --pipeline`: reads the Sonarr/Radarr queues (GET only) and prints counts per stage,
+    // severity and age. Release titles and status text are deliberately not printed.
+    internal static async Task<int> RunPipeline(TextWriter writer)
+    {
+        var reader = new ArrQueuePipeline(IntegrationHttp.Shared);
+        var now = DateTimeOffset.UtcNow;
+        var failed = false;
+        foreach (var id in new[] { IntegrationId.Sonarr, IntegrationId.Radarr })
+        {
+            var connection = FromEnvironment(IntegrationRegistry.Resolve(id.ToString()));
+            if (connection is null) continue;
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            var result = await reader.Read(id, connection, now, budget.Token);
+            failed |= result.Source.Status != "read";
+            var summary = new
+            {
+                result.Source,
+                Downloads = result.Downloads.Count,
+                Stages = result.Downloads.GroupBy(d => d.Stage).ToDictionary(g => g.Key.ToString(), g => g.Count()),
+                Severity = result.Downloads.GroupBy(d => d.Severity).ToDictionary(g => g.Key.ToString(), g => g.Count()),
+                OldestProblemDays = result.Downloads.Where(d => d.Severity == PipelineSeverity.Problem && d.Added is not null)
+                    .Select(d => Math.Round((now - d.Added!.Value).TotalDays, 1)).DefaultIfEmpty().Max(),
+                LargestDownloadItems = result.Downloads.Select(d => d.Items).DefaultIfEmpty().Max()
+            };
+            await writer.WriteLineAsync(JsonSerializer.Serialize(summary, Output));
+        }
+        return failed ? 1 : 0;
     }
 
     // A configured service passes when it authenticated and every capability was read.

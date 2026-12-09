@@ -12,7 +12,7 @@ using MediaBrowser.Model.Querying;
 
 if (args.Contains("--live"))
 {
-    Environment.ExitCode = await LiveValidation.Run(Console.Out);
+    Environment.ExitCode = args.Contains("--pipeline") ? await LiveValidation.RunPipeline(Console.Out) : await LiveValidation.Run(Console.Out);
     return;
 }
 
@@ -133,6 +133,7 @@ try
     await GluetunAdapterTests.Run();
     await MediaPollingTests.Run();
     await LiveValidationTests.Run();
+    await PipelineTests.Run();
     await HealthDeliveryTests.Run(paths, CreateStub<MediaBrowser.Model.Tasks.ITaskManager>((method, _) =>
         method.Name == "get_ScheduledTasks" ? Array.Empty<MediaBrowser.Model.Tasks.IScheduledTaskWorker>()
             : throw new NotSupportedException(method.Name)));
