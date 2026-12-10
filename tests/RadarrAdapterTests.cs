@@ -49,7 +49,9 @@ internal static class RadarrAdapterTests
             && Metric(results[1], "series", "monitoredSeries") == 2, "A breaking Radarr response affected Sonarr.");
         Check(TestedVersions.IsTested(IntegrationId.Radarr, "6.4.4.10685") && TestedVersions.IsTested(IntegrationId.Sonarr, "v4.0.20.3014")
             && !TestedVersions.IsTested(IntegrationId.Radarr, "6.40.0") && !TestedVersions.IsTested(IntegrationId.Radarr, "7.0.3.10918")
-            && !TestedVersions.IsTested(IntegrationId.Seerr, "2.0.0") && !TestedVersions.IsTested(IntegrationId.Prowlarr, null),
+            && !TestedVersions.IsTested(IntegrationId.Seerr, "2.0.0") && TestedVersions.IsTested(IntegrationId.Seerr, "3.4.1")
+            && TestedVersions.IsTested(IntegrationId.QBittorrent, "v5.2.3") && !TestedVersions.IsTested(IntegrationId.QBittorrent, "v5.1.0")
+            && !TestedVersions.IsTested(IntegrationId.Gluetun, "3.41.3") && !TestedVersions.IsTested(IntegrationId.Prowlarr, null),
             "Tested version matching must use exact major.minor prefixes.");
         Console.WriteLine("Radarr v3 mock capabilities, contract changes and Sonarr fault isolation passed.");
     }

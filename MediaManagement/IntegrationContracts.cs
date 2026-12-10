@@ -42,7 +42,9 @@ internal static class TestedVersions
         [IntegrationId.Sonarr] = ["4.0."],
         [IntegrationId.Radarr] = ["6.4."],
         [IntegrationId.Bazarr] = ["1.6."],
-        [IntegrationId.Prowlarr] = ["2.5."]
+        [IntegrationId.Prowlarr] = ["2.5."],
+        [IntegrationId.Seerr] = ["3.4."],
+        [IntegrationId.QBittorrent] = ["5.2."]
     };
 
     internal static bool IsTested(IntegrationId id, string? version) =>

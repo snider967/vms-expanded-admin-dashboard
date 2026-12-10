@@ -69,19 +69,34 @@ internal sealed class IntegrationHttp(HttpClient client)
         });
         return await ReadResponse(request, connection, 4096, (response, body) =>
         {
-            if (!string.Equals(Encoding.UTF8.GetString(body.Span).Trim(), "Ok.", StringComparison.Ordinal)
-                || !response.Headers.TryGetValues("Set-Cookie", out var cookies))
+            // qBittorrent up to 5.1 answers 200 "Ok." with a "SID" cookie; 5.2+ answers 204 with no body and a
+            // "QBT_SID_<port>" cookie. Older versions answer 200 "Fails." to rejected credentials; 5.2+ uses 401.
+            var text = Encoding.UTF8.GetString(body.Span).Trim();
+            var accepted = response.StatusCode == HttpStatusCode.NoContent ? text.Length == 0
+                : string.Equals(text, "Ok.", StringComparison.Ordinal);
+            if (!accepted || !response.Headers.TryGetValues("Set-Cookie", out var cookies))
                 throw new IntegrationReadException(ReadFailure.Authentication);
             var attributes = cookies.Select(cookie => cookie.Split(';', StringSplitOptions.TrimEntries))
-                .FirstOrDefault(parts => parts[0].StartsWith("SID=", StringComparison.Ordinal));
+                .FirstOrDefault(parts => SessionCookieName(parts[0]) is not null);
             if (attributes is null || connection.BaseUri.Scheme != Uri.UriSchemeHttps
                 && attributes.Skip(1).Any(part => string.Equals(part, "Secure", StringComparison.OrdinalIgnoreCase)))
                 throw new IntegrationReadException(ReadFailure.Authentication);
-            var sid = attributes[0];
-            return sid.Length is > 4 and <= 260
-                && sid[4..].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')
-                ? sid : throw new IntegrationReadException(ReadFailure.Authentication);
+            var cookie = attributes[0];
+            var value = cookie[(SessionCookieName(cookie)!.Length + 1)..];
+            return value.Length is > 0 and <= 256
+                && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '+' or '/' or '=')
+                ? cookie : throw new IntegrationReadException(ReadFailure.Authentication);
         }, cancellationToken);
+    }
+
+    // "SID" or "QBT_SID_<digits>"; anything else is not a qBittorrent session cookie.
+    internal static string? SessionCookieName(string pair)
+    {
+        var separator = pair.IndexOf('=', StringComparison.Ordinal);
+        if (separator <= 0) return null;
+        var name = pair[..separator];
+        return name == "SID" || name.StartsWith("QBT_SID_", StringComparison.Ordinal) && name.Length is > 8 and <= 14
+            && name[8..].All(char.IsAsciiDigit) ? name : null;
     }
 
     // Guarded actions only (MediaManagement/Actions). Same origin/prefix confinement, redirect refusal,

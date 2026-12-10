@@ -18,7 +18,7 @@ internal sealed class SeerrAdapter(IntegrationHttp http) : IReadOnlyIntegrationA
     public async Task<IntegrationObservation> ObserveAsync(IntegrationConnection connection, CancellationToken cancellationToken)
     {
         var probe = new IntegrationProbe(Id, "api/v1/", "v1", http, connection, cancellationToken);
-        var identity = await probe.Read("status?versionCheck=false", ResponseLimit, authenticate: false);
+        var identity = await probe.Read("status", ResponseLimit, authenticate: false); // Seerr 3.x rejects unknown query parameters (400).
         using var status = identity.Document;
         var version = status is null ? null : SafeVersion(Text(status.RootElement, "version"), connection.Credential);
         if (IntegrationProbe.StopsObservation(identity.Failure))
