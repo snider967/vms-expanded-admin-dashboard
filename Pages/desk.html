@@ -144,6 +144,39 @@
         #remoteAdminDesk .rad-severity[data-level="critical"], #remoteAdminDesk .rad-severity[data-level="high"] { border-color: var(--rad-error); }
         #remoteAdminDesk .rad-severity[data-level="warning"] { border-color: var(--rad-warn); }
         #remoteAdminDesk meter { width: 100%; height: 1.05rem; display: block; margin: .45rem 0; accent-color: var(--rad-ok); }
+        /* Media Management (0.8.1.0): same cards, tiles and lists as the rest of the dashboard. */
+        #remoteAdminDesk .rad-pill {
+            display: inline-flex; align-items: center; gap: .35rem; padding: .12rem .55rem; border-radius: 1rem;
+            font-size: .8em; font-weight: 650; white-space: nowrap; background: var(--rad-muted);
+        }
+        #remoteAdminDesk .rad-pill::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--rad-accent); }
+        #remoteAdminDesk .rad-pill[data-tone="ok"]::before { background: var(--rad-ok); }
+        #remoteAdminDesk .rad-pill[data-tone="warning"]::before { background: var(--rad-warn); }
+        #remoteAdminDesk .rad-pill[data-tone="critical"]::before { background: var(--rad-error); }
+        #remoteAdminDesk .rad-pill[data-tone="neutral"]::before { background: currentColor; opacity: .45; }
+        #remoteAdminDesk .rad-metric[data-tone="critical"] .rad-metric-value { color: var(--rad-error); }
+        #remoteAdminDesk .rad-metric[data-tone="warning"] .rad-metric-value { color: var(--rad-warn); }
+        #remoteAdminDesk .rad-metric[data-tone="ok"] .rad-metric-value { color: var(--rad-ok); }
+        #remoteAdminDesk .rad-services { display: grid; gap: .85rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); }
+        #remoteAdminDesk .rad-service > summary { list-style: none; display: grid; gap: .3rem; padding: 0; }
+        #remoteAdminDesk .rad-service > summary::-webkit-details-marker { display: none; }
+        #remoteAdminDesk .rad-service-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+        #remoteAdminDesk .rad-service-name { font-weight: 650; font-size: 1.05rem; }
+        #remoteAdminDesk .rad-service[open] > summary { margin-bottom: .6rem; }
+        #remoteAdminDesk .rad-service-body .rad-data { margin-top: .4rem; }
+        #remoteAdminDesk .rad-toolbar { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin: .75rem 0 .2rem; }
+        #remoteAdminDesk .rad-toolbar label { display: inline-flex; align-items: center; gap: .4rem; font-size: .9em; }
+        #remoteAdminDesk .rad-data > li[data-severity] { padding-inline-start: .7rem; border-inline-start: 3px solid transparent; }
+        #remoteAdminDesk .rad-data > li[data-severity="problem"] { border-inline-start-color: var(--rad-error); }
+        #remoteAdminDesk .rad-data > li[data-severity="attention"] { border-inline-start-color: var(--rad-warn); }
+        #remoteAdminDesk .rad-data > li[data-severity="info"] { border-inline-start-color: var(--rad-ok); }
+        #remoteAdminDesk .rad-progress { display: block; height: .35rem; margin: .45rem 0 .1rem; border-radius: 1rem; background: var(--rad-muted); max-width: 22rem; }
+        #remoteAdminDesk .rad-progress span { display: block; height: 100%; border-radius: inherit; background: var(--rad-accent); }
+        #remoteAdminDesk .rad-progress span[data-done] { background: var(--rad-ok); }
+        #remoteAdminDesk .rad-row-actions { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .45rem; }
+        #remoteAdminDesk .rad-row-actions button, #remoteAdminDesk .rad-service-body > button { font-size: .85em; }
+        #remoteAdminDesk .rad-note { font-size: .88em; opacity: .78; margin: .35rem 0 0; }
+        #remoteAdminDesk .rad-subhead { font-size: 1rem; margin: 1.1rem 0 .3rem; }
         #remoteAdminDesk [hidden] { display: none !important; }
         @media (max-width: 760px) {
             #remoteAdminDesk .rad-grid { grid-template-columns: minmax(0, 1fr); }
@@ -184,6 +217,17 @@
                 <div class="rad-metric"><strong class="rad-metric-value" data-desk="transcode-total">—</strong><span>Transcoding</span></div>
                 <div class="rad-metric"><strong class="rad-metric-value" data-desk="task-total">—</strong><span>Failed tasks</span></div>
                 <div class="rad-metric"><strong class="rad-metric-value" data-desk="space-total">—</strong><span>Lowest free space</span></div>
+            </div>
+            <div data-desk="overview-media" hidden>
+                <div class="rad-top rad-section-head">
+                    <div><h2 class="rad-overview-title">Media pipeline</h2><p class="rad-muted" data-desk="overview-media-status" role="status">Loading Media Management…</p></div>
+                    <button is="emby-button" type="button" class="raised" data-desk="overview-media-open">Open Media Management</button>
+                </div>
+                <div class="rad-metrics" aria-label="Media pipeline totals" data-desk="overview-media-metrics"></div>
+                <div class="rad-grid">
+                    <section class="rad-card"><h2>Services</h2><ul class="rad-data" data-desk="overview-media-services"></ul></section>
+                    <section class="rad-card"><h2>Downloads by stage</h2><div data-desk="overview-media-stages"></div></section>
+                </div>
             </div>
             <div class="rad-top rad-section-head">
                 <div><h2 class="rad-overview-title">Trends</h2><p class="rad-muted" data-desk="visual-status" role="status">Loading the saved charts…</p></div>
@@ -299,49 +343,63 @@
             <div id="rad-panel-pipeline" role="tabpanel" aria-labelledby="rad-tab-pipeline" tabindex="0" data-rad-panel="pipeline" hidden>
                 <section class="rad-card">
                     <div class="rad-top">
-                        <h2>Media pipeline</h2>
+                        <div><h2>Media Management</h2><p class="rad-muted" data-desk="pipeline-summary" role="status"></p></div>
                         <div class="rad-controls">
-                            <button type="button" data-desk="pipeline-reload">Reload saved observations</button>
-                            <button type="button" data-desk="pipeline-settings">Integration settings</button>
+                            <button is="emby-button" type="button" class="raised" data-desk="pipeline-reload">Refresh</button>
+                            <button is="emby-button" type="button" class="raised" data-desk="pipeline-settings">Integration settings</button>
                         </div>
                     </div>
-                    <p data-desk="pipeline-summary" role="status"></p>
-                    <p data-desk="pipeline-jellyfin" class="rad-muted"></p>
+                    <p data-desk="pipeline-jellyfin" class="rad-note"></p>
                 </section>
-                <div class="rad-grid rad-section-head" data-desk="pipeline-services"></div>
-                <section class="rad-card rad-section-head">
-                    <div class="rad-top">
-                        <h2>Downloads</h2>
-                        <div class="rad-controls">
-                            <button type="button" data-desk="downloads-load">Check downloads</button>
-                            <label><input type="checkbox" data-desk="downloads-all"> Show healthy downloads</label>
+                <div class="rad-metrics rad-section-head" aria-label="Media Management totals" data-desk="pipeline-metrics"></div>
+                <div class="rad-top rad-section-head"><h2 class="rad-overview-title">Services</h2></div>
+                <div class="rad-services" data-desk="pipeline-services"></div>
+                <div class="rad-top rad-section-head"><h2 class="rad-overview-title">Activity</h2></div>
+                <div class="rad-grid">
+                    <section class="rad-card rad-wide">
+                        <div class="rad-top">
+                            <h2>Downloads</h2>
+                            <button is="emby-button" type="button" class="raised" data-desk="downloads-load">Check downloads</button>
                         </div>
-                    </div>
-                    <p class="rad-muted">Reads the Sonarr and Radarr queues, grouped by download. qBittorrent state is added when it is configured. Results are cached for a minute.</p>
-                    <p data-desk="downloads-summary" role="status"></p>
-                    <ul class="rad-list" data-desk="downloads-list"></ul>
-                </section>
-                <section class="rad-card rad-section-head">
-                    <div class="rad-top">
-                        <h2>Requests</h2>
-                        <button type="button" data-desk="requests-load">Check requests</button>
-                    </div>
-                    <p class="rad-muted">Seerr requests waiting for approval, oldest first (up to 20). Approve and Decline appear when those actions are turned on in settings.</p>
-                    <p data-desk="requests-summary" role="status"></p>
-                    <ul class="rad-list" data-desk="requests-list"></ul>
-                </section>
-                <section class="rad-card rad-section-head">
-                    <div class="rad-top">
-                        <h2>Local helper jobs</h2>
-                        <button type="button" data-desk="coverage-load">Read helper status</button>
-                    </div>
-                    <p class="rad-muted">Summary from this server's SRT coverage audit job. Counts only. Candidate status does not confirm dialogue, language accuracy or sync.</p>
-                    <p data-desk="coverage-summary" role="status"></p>
-                    <ul class="rad-list" data-desk="coverage-counts"></ul>
-                    <h3>Helper jobs</h3>
-                    <p class="rad-muted">From small status files the helpers write (counts only). The plugin never runs them.</p>
-                    <ul class="rad-list" data-desk="helpers-list"></ul>
-                </section>
+                        <p class="rad-muted" data-desk="downloads-summary" role="status">Sonarr and Radarr queues, grouped by download, with qBittorrent state when it is configured. Cached for a minute.</p>
+                        <div data-desk="downloads-stages"></div>
+                        <div class="rad-toolbar" data-desk="downloads-toolbar" hidden>
+                            <label>Show <select data-desk="downloads-filter">
+                                <option value="issues" selected>Problems and attention</option>
+                                <option value="problem">Problems only</option>
+                                <option value="all">All, including healthy</option>
+                            </select></label>
+                            <label>Service <select data-desk="downloads-service">
+                                <option value="" selected>All</option><option value="sonarr">Sonarr</option><option value="radarr">Radarr</option>
+                            </select></label>
+                            <label>Sort <select data-desk="downloads-sort">
+                                <option value="oldest" selected>Oldest first</option><option value="newest">Newest first</option><option value="largest">Largest first</option>
+                            </select></label>
+                        </div>
+                        <ul class="rad-data" data-desk="downloads-list"></ul>
+                        <p class="rad-note" data-desk="downloads-more" hidden></p>
+                    </section>
+                    <section class="rad-card">
+                        <div class="rad-top">
+                            <h2>Requests</h2>
+                            <button is="emby-button" type="button" class="raised" data-desk="requests-load">Check requests</button>
+                        </div>
+                        <p class="rad-muted" data-desk="requests-summary" role="status">Seerr requests waiting for approval, oldest first (up to 20). Approve and Decline appear when those actions are on.</p>
+                        <ul class="rad-data" data-desk="requests-list"></ul>
+                    </section>
+                    <section class="rad-card">
+                        <div class="rad-top">
+                            <h2>Local helper jobs</h2>
+                            <button is="emby-button" type="button" class="raised" data-desk="coverage-load">Read helper status</button>
+                        </div>
+                        <p class="rad-muted" data-desk="coverage-summary" role="status">This server's SRT coverage audit and helper status files. Counts only.</p>
+                        <div data-desk="coverage-chart"></div>
+                        <div data-desk="coverage-counts"></div>
+                        <h3 class="rad-subhead">Helper jobs</h3>
+                        <ul class="rad-data" data-desk="helpers-list"></ul>
+                        <p class="rad-note">Candidate status does not confirm dialogue, language accuracy or sync. The plugin never runs the helpers.</p>
+                    </section>
+                </div>
             </div>
             <div id="rad-panel-settings" role="tabpanel" aria-labelledby="rad-tab-settings" tabindex="0" data-rad-panel="settings" hidden>
                 <section class="rad-card">
@@ -397,14 +455,14 @@
                 <section class="rad-card rad-section-head">
                     <h2>Media Management</h2>
                     <p>Enable read-only monitoring for the services you use.</p>
-                    <button type="button" data-desk="pipeline-config-load">Load Media Management settings</button>
+                    <button is="emby-button" type="button" class="raised" data-desk="pipeline-config-load">Load Media Management settings</button>
                     <p role="status" data-desk="pipeline-config-status"></p>
                     <div data-desk="pipeline-config" hidden>
                         <form data-desk="pipeline-enable-form">
                             <label><input type="checkbox" data-desk="pipeline-enabled"> Enable Media Management</label>
                             <label><input type="checkbox" data-desk="pipeline-alerts"> Media alerts and digest section (Discord, needs the diagnostics webhook)</label>
                             <label><input type="checkbox" data-desk="pipeline-local-tools"> Local helper jobs (only for servers that run this server's helper scripts)</label>
-                            <button type="submit">Save feature settings</button>
+                            <button is="emby-button" type="submit" class="raised">Save feature settings</button>
                         </form>
                         <form data-desk="pipeline-service-form">
                             <div class="rad-field">
@@ -435,8 +493,8 @@
                                 <label>Poll interval (seconds) <input type="number" min="60" max="86400" data-desk="pipeline-interval" required></label>
                                 <label>Request timeout (seconds) <input type="number" min="1" max="30" data-desk="pipeline-timeout" required></label>
                             </div>
-                            <button type="submit">Save service</button>
-                            <button type="button" data-desk="pipeline-test-saved">Test saved connection</button>
+                            <button is="emby-button" type="submit" class="raised">Save service</button>
+                            <button is="emby-button" type="button" class="raised" data-desk="pipeline-test-saved">Test saved connection</button>
                         </form>
                         <form data-desk="actions-form">
                             <h3>Guarded actions</h3>
@@ -447,10 +505,10 @@
                             <label><input type="checkbox" data-desk="action-arr-import"> Retry import (Sonarr/Radarr import only the files they accept without any rejection, by copy or hardlink)</label>
                             <label><input type="checkbox" data-desk="action-seerr-approve"> Approve request (Seerr; it then sends the request to Sonarr/Radarr)</label>
                             <label><input type="checkbox" data-desk="action-seerr-decline"> Decline request (Seerr)</label>
-                            <button type="submit">Save action settings</button>
-                            <button type="button" data-desk="actions-audit-load">Show recent actions</button>
+                            <button is="emby-button" type="submit" class="raised">Save action settings</button>
+                            <button is="emby-button" type="button" class="raised" data-desk="actions-audit-load">Show recent actions</button>
                             <p role="status" data-desk="actions-status"></p>
-                            <ul class="rad-list" data-desk="actions-audit"></ul>
+                            <ul class="rad-data" data-desk="actions-audit"></ul>
                         </form>
                     </div>
                 </section>
@@ -850,7 +908,7 @@ const DeskAnalysis = (() => {
             for (const panel of tabPanels) panel.hidden = panel.dataset.radPanel !== selected.dataset.radTab;
             if (focus) selected.focus();
             if (selected === tabs[0] && playbackTimer) void pollPlayback();
-            if (selected === pipelineTab) void runPipeline("pipeline-summary", loadPipeline);
+            if (selected === pipelineTab) void runPipeline("pipeline-summary", loadMediaTab);
         }
         for (const tab of tabs) {
             tab.addEventListener("click", () => selectTab(tab));
@@ -894,17 +952,6 @@ const DeskAnalysis = (() => {
                 items.append(item);
             }
             list.replaceChildren(items);
-        }
-
-        // The collapsed card must show why a service is not working without opening it.
-        function serviceHeadline(service) {
-            const latest = service.latest;
-            if (!latest) return pipelineLabel(service.state);
-            const paused = !service.nextPollAt ? " · checks paused" : "";
-            if (latest.access === "authenticationFailed") return "Credentials rejected" + paused + " · re-enter the key in settings";
-            if (latest.access === "authorizationFailed") return "Access denied" + paused + " · check the account's permissions";
-            return [pipelineLabel(latest.connectivity), pipelineLabel(latest.compatibility),
-                service.stale ? "Last usable data is stale" : null].filter(Boolean).join(" · ");
         }
 
         function row(title, detail) {
@@ -1910,7 +1957,11 @@ const DeskAnalysis = (() => {
         }
 
         async function runPipeline(output, operation) {
-            if (!signal || pipelineBusy || signal.aborted) return;
+            if (!signal || signal.aborted) return;
+            if (pipelineBusy) {
+                status(output, "Another Media Management check is still running. Try again in a moment.");
+                return;
+            }
             const navigation = signal;
             pipelineBusy = true;
             try { await operation(); }
@@ -1923,80 +1974,324 @@ const DeskAnalysis = (() => {
             }
         }
 
+        // The collapsed card must show why a service is not working without opening it.
+        function serviceHeadline(service) {
+            const latest = service.latest;
+            if (!latest) return pipelineLabel(service.state);
+            const paused = !service.nextPollAt ? " · checks paused" : "";
+            if (latest.access === "authenticationFailed") return "Credentials rejected" + paused + " · re-enter the key in settings";
+            if (latest.access === "authorizationFailed") return "Access denied" + paused + " · check the account's permissions";
+            return [pipelineLabel(latest.connectivity), pipelineLabel(latest.compatibility),
+                service.stale ? "Last usable data is stale" : null].filter(Boolean).join(" · ");
+        }
+
+        // ---- Media Management presentation (0.8.1.0): shared by the Overview and the Media Management tab ----
+        let mediaStatus = null;
+        const numberText = value => Number(value).toLocaleString(undefined, { maximumFractionDigits: 1 });
+
+        function metricValue(observation, capability, name) {
+            const value = observation?.capabilities?.find(entry => entry.key === capability)?.metrics
+                ?.find(metric => metric.name === name)?.value;
+            return Number.isFinite(value) ? value : null;
+        }
+
+        // critical: not usable (unreachable, credentials refused, failing); warning: usable but reporting issues.
+        function serviceTone(service) {
+            const latest = service.latest;
+            if (!latest) return "neutral";
+            if (["authenticationFailed", "authorizationFailed"].includes(latest.access) || latest.connectivity !== "reachable"
+                || service.firstFailureAt) return "critical";
+            if (service.stale || latest.health === "degraded" || latest.compatibility === "partial"
+                || (latest.capabilities || []).some(entry => entry.status !== "available")) return "warning";
+            // qBittorrent reports no health of its own; errored torrents are its warning sign.
+            if (service.id === "qbittorrent" && metricValue(latest, "transfers", "sampleErrors") > 0) return "warning";
+            return "ok";
+        }
+
+        function toneLabel(service) {
+            const tone = serviceTone(service);
+            if (tone === "critical") return ["authenticationFailed", "authorizationFailed"].includes(service.latest?.access)
+                ? "Credentials" : "Unavailable";
+            return { ok: "OK", warning: service.stale ? "Stale" : "Warnings", neutral: "Waiting" }[tone];
+        }
+
+        // The two or three numbers that matter most for each service, from its latest usable observation.
+        function serviceFacts(service) {
+            const data = service.latest?.access === "authenticated" ? service.latest : service.lastUsable;
+            if (!data) return "";
+            const value = (capability, name) => metricValue(data, capability, name);
+            const facts = {
+                sonarr: [value("queue", "queueTotal") !== null && numberText(value("queue", "queueTotal")) + " in queue",
+                    value("missingEpisodes", "missingMonitoredEpisodes") !== null && numberText(value("missingEpisodes", "missingMonitoredEpisodes")) + " missing episodes",
+                    value("health", "warnings") && value("health", "warnings") + " health warning(s)"],
+                radarr: [value("queue", "queueTotal") !== null && numberText(value("queue", "queueTotal")) + " in queue",
+                    value("missingMovies", "missingMonitoredMovies") !== null && numberText(value("missingMovies", "missingMonitoredMovies")) + " missing movies",
+                    value("health", "warnings") && value("health", "warnings") + " health warning(s)"],
+                bazarr: [value("subtitles", "wantedEpisodeSubtitles") !== null
+                        && numberText((value("subtitles", "wantedEpisodeSubtitles") || 0) + (value("subtitles", "wantedMovieSubtitles") || 0)) + " wanted subtitles",
+                    value("providers", "reportedProviderIssues") && value("providers", "reportedProviderIssues") + " provider issue(s)"],
+                prowlarr: [value("indexers", "enabledIndexers") !== null && value("indexers", "enabledIndexers") + " of " + value("indexers", "configuredIndexers") + " indexers on",
+                    value("indexerStatus", "indexersInBackoff") && value("indexerStatus", "indexersInBackoff") + " in backoff",
+                    value("statistics", "slowestIndexerMeanResponseMs24h") !== null && "slowest " + numberText(value("statistics", "slowestIndexerMeanResponseMs24h") / 1000) + " s"],
+                seerr: [value("requests", "pendingRequests") !== null && numberText(value("requests", "pendingRequests")) + " pending",
+                    value("requests", "processingRequests") !== null && numberText(value("requests", "processingRequests")) + " processing",
+                    value("requestFailures", "failedRequests") && value("requestFailures", "failedRequests") + " failed"],
+                qbittorrent: [value("transferRates", "downloadBytesPerSecond") !== null && "↓ " + transferRate(value("transferRates", "downloadBytesPerSecond"))
+                        + " ↑ " + transferRate(value("transferRates", "uploadBytesPerSecond") || 0),
+                    value("transfers", "sampleActiveDownloads") !== null && value("transfers", "sampleActiveDownloads") + " active",
+                    value("transfers", "sampleStalled") && value("transfers", "sampleStalled") + " stalled",
+                    value("transfers", "sampleErrors") && value("transfers", "sampleErrors") + " errored"]
+            }[service.id] || [];
+            return facts.filter(Boolean).join(" · ");
+        }
+
+        function since(value) {
+            const at = Date.parse(value);
+            if (!Number.isFinite(at)) return "";
+            const minutes = Math.max(0, Math.round((Date.now() - at) / 60000));
+            return minutes < 1 ? "just now" : minutes < 60 ? minutes + " min ago"
+                : minutes < 48 * 60 ? Math.round(minutes / 60) + " h ago" : Math.round(minutes / 1440) + " days ago";
+        }
+
+        function pill(tone, text) {
+            const badge = document.createElement("span");
+            badge.className = "rad-pill";
+            badge.dataset.tone = tone;
+            badge.textContent = text;
+            return badge;
+        }
+
+        // Title with a status pill on the right, and an optional detail line.
+        function headedRow(title, tone, label, detail) {
+            const fragment = document.createDocumentFragment();
+            const head = document.createElement("span");
+            head.className = "rad-service-head";
+            const name = document.createElement("span");
+            name.className = "rad-row-title";
+            name.textContent = title;
+            head.append(name);
+            if (label) head.append(pill(tone, label));
+            fragment.append(head);
+            if (detail) {
+                const note = document.createElement("span");
+                note.className = "rad-row-detail";
+                note.textContent = detail;
+                fragment.append(note);
+            }
+            return fragment;
+        }
+
+        function summarizeMedia(statusView, pipelineView) {
+            const services = statusView?.services || [];
+            const working = services.filter(service => service.latest && serviceTone(service) !== "critical").length;
+            const seerr = services.find(service => service.id === "seerr");
+            const pending = seerr ? metricValue(seerr.latest?.access === "authenticated" ? seerr.latest : seerr.lastUsable, "requests", "pendingRequests") : null;
+            const downloads = pipelineView?.downloads || [];
+            const stages = new Map();
+            for (const download of downloads) {
+                if (download.severity === "info") continue;
+                const entry = stages.get(download.stage) || { stage: download.stage, count: 0, problem: false };
+                entry.count++;
+                entry.problem ||= download.severity === "problem";
+                stages.set(download.stage, entry);
+            }
+            return {
+                services: services.length, working, pending,
+                downloads: pipelineView ? downloads.length : null,
+                problems: pipelineView ? downloads.filter(download => download.severity === "problem").length : null,
+                attention: pipelineView ? downloads.filter(download => download.severity === "attention").length : null,
+                stages: [...stages.values()].sort((a, b) => b.count - a.count)
+            };
+        }
+
+        function mediaTiles(summary) {
+            return [
+                { value: summary.services ? summary.working + "/" + summary.services : "—", label: "Services working",
+                    tone: !summary.services ? null : summary.working < summary.services ? "critical" : "ok" },
+                { value: summary.problems ?? "—", label: "Downloads with problems", tone: summary.problems ? "critical" : summary.problems === 0 ? "ok" : null },
+                { value: summary.attention ?? "—", label: "Need attention", tone: summary.attention ? "warning" : null },
+                { value: summary.pending ?? "—", label: "Pending requests", tone: summary.pending ? "warning" : null }
+            ];
+        }
+
+        function renderTiles(name, tiles) {
+            field(name).replaceChildren(...tiles.map(tile => {
+                const box = document.createElement("div");
+                box.className = "rad-metric";
+                if (tile.tone) box.dataset.tone = tile.tone;
+                const value = document.createElement("strong");
+                value.className = "rad-metric-value";
+                value.textContent = typeof tile.value === "number" ? tile.value.toLocaleString() : tile.value;
+                const label = document.createElement("span");
+                label.textContent = tile.label;
+                box.append(value, label);
+                return box;
+            }));
+        }
+
+        function stageChart(summary, title) {
+            return summary.stages.length ? chart(title, summary.stages.map(entry => ({
+                label: stageWords[entry.stage] || pipelineLabel(entry.stage), value: entry.count,
+                tone: entry.problem ? "critical" : "warning"
+            }))) : null;
+        }
+
+        function refreshMediaTiles() {
+            renderTiles("pipeline-metrics", mediaTiles(summarizeMedia(mediaStatus, pipelineDownloads)));
+        }
+
         function renderPipeline(view) {
+            mediaStatus = view;
             const count = view.services.length;
+            const working = view.services.filter(service => service.latest && serviceTone(service) !== "critical").length;
             status("pipeline-summary", !view.settingsAvailable ? "Media Management configuration could not be read."
                 : !view.enabled ? "Feature settings are being applied or Media Management is disabled."
-                : (count ? count + " monitored service" + (count === 1 ? "" : "s") + " · Saved observations"
+                : (count ? working + " of " + count + " services working"
                     : "Enable a service in Integration settings to see its observations.")
                     + (view.persistenceAvailable === false && count ? " · Snapshot persistence unavailable" : ""));
             const playback = report?.playback;
             status("pipeline-jellyfin", playback ? "Jellyfin · " + playback.active + " active streams · " + playback.transcodes
-                + " transcodes · " + formatDate(playback.sampledAt) : "Jellyfin playback snapshot unavailable.");
+                + " transcodes · " + formatDate(playback.sampledAt) : "");
+            refreshMediaTiles();
             const output = field("pipeline-services");
             const open = new Set([...output.querySelectorAll("details[open]")].map(item => item.dataset.service));
             const content = document.createDocumentFragment();
             for (const service of view.services) {
                 const latest = service.latest;
+                const tone = serviceTone(service);
                 const card = document.createElement("details");
-                card.className = "rad-card";
+                card.className = "rad-card rad-service";
                 card.dataset.service = service.id;
+                card.dataset.tone = tone;
                 card.open = open.has(service.id);
                 const heading = document.createElement("summary");
-                heading.append(row(serviceNames[service.id] || service.id, serviceHeadline(service)));
+                const head = document.createElement("span");
+                head.className = "rad-service-head";
+                const name = document.createElement("span");
+                name.className = "rad-service-name";
+                name.textContent = serviceNames[service.id] || service.id;
+                head.append(name, pill(tone, toneLabel(service)));
+                const facts = document.createElement("span");
+                facts.className = "rad-row-detail";
+                facts.textContent = tone === "critical" || !latest ? serviceHeadline(service) : serviceFacts(service) || serviceHeadline(service);
+                const checked = document.createElement("span");
+                checked.className = "rad-note";
+                checked.textContent = latest ? [latest.applicationVersion && "v" + latest.applicationVersion.replace(/^v/i, ""),
+                    latest.compatibility === "tested" ? "tested version" : null, "checked " + since(latest.observedAt)].filter(Boolean).join(" · ")
+                    : "Waiting for the first check";
+                heading.append(head, facts, checked);
                 card.append(heading);
+                const body = document.createElement("div");
+                body.className = "rad-service-body";
                 const versions = document.createElement("p");
+                versions.className = "rad-note";
                 versions.textContent = latest ? [
-                    latest.applicationVersion && "Version " + latest.applicationVersion,
                     latest.apiVersion && "API " + latest.apiVersion,
                     "Access: " + pipelineLabel(latest.access), "Health: " + pipelineLabel(latest.health),
                     "Observed " + formatDate(latest.observedAt),
-                    service.lastUsable && "Last usable " + formatDate(service.lastUsable.observedAt),
-                    service.lastUsable?.applicationVersion && "Last usable version " + service.lastUsable.applicationVersion,
+                    service.lastUsable && service.lastUsable.observedAt !== latest.observedAt && "Last usable " + formatDate(service.lastUsable.observedAt),
                     service.firstFailureAt && "First failure " + formatDate(service.firstFailureAt),
-                    service.nextPollAt && "Next scheduled check " + formatDate(service.nextPollAt),
+                    service.nextPollAt && "Next check " + formatDate(service.nextPollAt),
                     !service.nextPollAt && ["authenticationFailed", "authorizationFailed"].includes(latest.access)
                         && "Scheduled checks paused until the connection settings change or a manual test succeeds"
                 ].filter(Boolean).join(" · ") : "Waiting for the first observation.";
-                card.append(versions);
+                body.append(versions);
                 if (latest?.diagnosticCode) {
                     const diagnostic = document.createElement("p");
                     diagnostic.textContent = pipelineDiagnostics[latest.diagnosticCode] || pipelineLabel(latest.diagnosticCode);
-                    card.append(diagnostic);
+                    body.append(diagnostic);
                 }
                 const addCapabilities = observation => {
                     const list = document.createElement("ul");
                     list.className = "rad-data";
                     for (const capability of observation.capabilities || []) {
                         const item = document.createElement("li");
-                        const details = [pipelineLabel(capability.status)];
+                        const details = [];
                         if (capability.diagnosticCode) details.push(pipelineDiagnostics[capability.diagnosticCode] || pipelineLabel(capability.diagnosticCode));
                         for (const metric of capability.metrics || []) {
                             if (Number.isFinite(metric.value)) details.push(pipelineLabel(metric.name) + ": " + metric.value.toLocaleString(undefined, { maximumFractionDigits: 2 }));
                         }
-                        item.append(row(pipelineLabel(capability.key), details.join(" · ")));
+                        item.append(headedRow(pipelineLabel(capability.key), capability.status === "available" ? "ok" : "warning",
+                            pipelineLabel(capability.status), details.join(" · ")));
                         list.append(item);
                     }
-                    card.append(list);
+                    body.append(list);
                 };
                 if (latest) addCapabilities(latest);
                 if (service.stale && service.lastUsable && service.lastUsable.observedAt !== latest?.observedAt) {
                     const previous = document.createElement("p");
+                    previous.className = "rad-note";
                     previous.textContent = "Last usable observation · " + formatDate(service.lastUsable.observedAt);
-                    card.append(previous);
+                    body.append(previous);
                     addCapabilities(service.lastUsable);
                 }
                 const refresh = document.createElement("button");
                 refresh.type = "button";
+                refresh.className = "emby-button raised";
                 refresh.textContent = "Refresh and retest";
                 refresh.addEventListener("click", () => runPipeline("pipeline-summary", async () => {
                     status("pipeline-summary", "Checking " + (serviceNames[service.id] || service.id) + "…");
                     renderPipeline(await testPipeline(service.id));
                 }));
-                card.append(refresh);
+                body.append(refresh);
+                card.append(body);
                 content.append(card);
             }
             output.replaceChildren(content);
+        }
+
+        // Overview tab: a compact Media Management summary while the feature is enabled.
+        async function loadMediaOverview() {
+            const section = field("overview-media");
+            if (pipelineTab.hidden) {
+                section.hidden = true;
+                return;
+            }
+            section.hidden = false;
+            const navigation = signal;
+            let statusView = null, pipelineView = null;
+            try {
+                [statusView, pipelineView] = await Promise.all([
+                    read(pipelinePath + "Status", undefined, 256 * 1024),
+                    read(pipelinePath + "Pipeline", undefined, 4 * 1024 * 1024, undefined, "GET", 100_000).catch(() => null)
+                ]);
+            } catch (error) {
+                if (!navigation.aborted) status("overview-media-status", "Media Management could not be read. " + problem(error));
+                return;
+            }
+            if (navigation.aborted) return;
+            mediaStatus = statusView;
+            if (pipelineView) pipelineDownloads = pipelineView;
+            const summary = summarizeMedia(statusView, pipelineView);
+            renderTiles("overview-media-metrics", mediaTiles(summary));
+            status("overview-media-status", [summary.services ? summary.working + " of " + summary.services + " services working" : "No services enabled yet",
+                pipelineView ? numberText(summary.downloads) + " downloads in the queues · checked " + since(pipelineView.generatedAt) : "Downloads not available"].join(" · "));
+            setList("overview-media-services", statusView.services.map(service =>
+                headedRow(serviceNames[service.id] || service.id, serviceTone(service), toneLabel(service),
+                    serviceTone(service) === "critical" || !service.latest ? serviceHeadline(service) : serviceFacts(service))));
+            const stages = stageChart(summary, "Red: problems · amber: needs attention");
+            const empty = document.createElement("p");
+            empty.className = "rad-muted";
+            empty.textContent = pipelineView ? "No downloads need attention." : "Enable Sonarr or Radarr to see downloads.";
+            field("overview-media-stages").replaceChildren(stages || empty);
+        }
+
+        // Media Management tab: everything loads once when the tab opens; each part fails on its own.
+        async function loadMediaTab() {
+            await loadPipeline();
+            for (const [output, load] of [["downloads-summary", () => loadDownloads(false)],
+                ["requests-summary", loadRequests], ["coverage-summary", loadLocalTools]]) {
+                if (signal.aborted) return;
+                if (output === "requests-summary" && !mediaStatus?.services.some(service => service.id === "seerr")) {
+                    status(output, "Enable Seerr in Integration settings to see requests.");
+                    continue;
+                }
+                try { await load(); }
+                catch (error) {
+                    if (!signal.aborted) status(output, error.status === 409 && output === "downloads-summary"
+                        ? "Enable Media Management with Sonarr or Radarr polling to check downloads." : error.message && !error.status ? error.message : problem(error));
+                }
+            }
         }
 
         let pipelineDownloads;
@@ -2005,7 +2300,8 @@ const DeskAnalysis = (() => {
             importWaiting: "Importing", importBlocked: "Import needs attention", failed: "Failed", warning: "Warning" };
         const severityWords = { problem: "Problem", attention: "Needs attention", info: "OK" };
 
-        const transferRate = value => value >= 1024 ** 2 ? (value / 1024 ** 2).toFixed(1) + " MiB/s"
+        // Zero must read as zero: a stalled client showing "1 KiB/s" hides the problem.
+        const transferRate = value => !(value > 0) ? "0 B/s" : value >= 1024 ** 2 ? (value / 1024 ** 2).toFixed(1) + " MiB/s"
             : Math.max(1, Math.round(value / 1024)) + " KiB/s";
 
         function ageText(value, now) {
@@ -2028,10 +2324,13 @@ const DeskAnalysis = (() => {
             return details;
         }
 
+        const downloadLimit = 100;
         function renderDownloads(view) {
             if (!view) return;
             pipelineDownloads = view;
-            const showAll = field("downloads-all").checked;
+            const filter = field("downloads-filter").value || "issues";
+            const service = field("downloads-service").value || "";
+            const sort = field("downloads-sort").value || "oldest";
             const now = Date.parse(view.generatedAt);
             const unavailable = view.sources.filter(source => source.status !== "read")
                 .map(source => (serviceNames[source.service] || source.service) + " unavailable"
@@ -2042,33 +2341,66 @@ const DeskAnalysis = (() => {
             status("downloads-summary", [view.downloads.length + " download" + (view.downloads.length === 1 ? "" : "s"),
                 (counts.problem || 0) + " with problems", (counts.attention || 0) + " needing attention",
                 ...unavailable, ...truncated, "Checked " + formatDate(view.generatedAt)].join(" · "));
+            refreshMediaTiles();
+            field("downloads-toolbar").hidden = view.downloads.length === 0;
+            const summary = summarizeMedia(mediaStatus, view);
+            const stages = stageChart(summary, "By stage · red: problems, amber: needs attention");
+            field("downloads-stages").replaceChildren(...(stages ? [stages] : []));
+            const rank = { problem: 0, attention: 1, info: 2 };
+            const time = download => Date.parse(download.added) || 0;
+            const shown = view.downloads
+                .filter(download => filter === "all" || (filter === "problem" ? download.severity === "problem" : download.severity !== "info"))
+                .filter(download => !service || download.service === service)
+                .sort((a, b) => rank[a.severity] - rank[b.severity]
+                    || (sort === "largest" ? (b.size || 0) - (a.size || 0) : sort === "newest" ? time(b) - time(a) : time(a) - time(b)));
             const items = document.createDocumentFragment();
-            for (const download of view.downloads) {
-                if (!showAll && download.severity === "info") continue;
+            for (const download of shown.slice(0, downloadLimit)) {
                 const torrent = download.torrent;
                 const item = document.createElement("li");
                 item.dataset.severity = download.severity;
-                item.append(row((severityWords[download.severity] || download.severity) + " · " + download.title, [
-                    serviceNames[download.service] || download.service,
-                    stageWords[download.stage] || pipelineLabel(download.stage),
-                    download.items > 1 ? download.items + " queue items" : null,
-                    ageText(download.added, now),
-                    Number.isFinite(download.size) && download.size > 0 ? bytes(download.size) : null,
-                    torrent ? "qBittorrent " + pipelineLabel(torrent.state) + " " + Math.round(torrent.progress * 100) + "%"
+                item.append(headedRow(download.title, { problem: "critical", attention: "warning", info: "ok" }[download.severity],
+                    severityWords[download.severity] || download.severity, [
+                        serviceNames[download.service] || download.service,
+                        stageWords[download.stage] || pipelineLabel(download.stage),
+                        download.items > 1 ? download.items + " queue items" : null,
+                        ageText(download.added, now),
+                        Number.isFinite(download.size) && download.size > 0 ? bytes(download.size) : null,
+                        download.detail
+                    ].filter(Boolean).join(" · ")));
+                if (torrent) {
+                    const bar = document.createElement("span");
+                    bar.className = "rad-progress";
+                    bar.setAttribute("aria-hidden", "true");
+                    const fill = document.createElement("span");
+                    fill.style.width = Math.max(0, Math.min(100, Math.round(torrent.progress * 100))) + "%";
+                    if (torrent.progress >= 1) fill.dataset.done = "true";
+                    bar.append(fill);
+                    const note = document.createElement("span");
+                    note.className = "rad-row-detail";
+                    note.textContent = "qBittorrent " + pipelineLabel(torrent.state) + " " + Math.round(torrent.progress * 100) + "%"
                         + (torrent.downloadBytesPerSecond > 0 ? " at " + transferRate(torrent.downloadBytesPerSecond) : "")
-                        + (Number.isFinite(torrent.seeds) ? ", " + torrent.seeds + " seeds" : "") : null,
-                    download.detail
-                ].filter(Boolean).join(" · ")));
+                        + (Number.isFinite(torrent.seeds) ? ", " + torrent.seeds + " seeds" : "");
+                    item.append(bar, note);
+                }
                 if (download.episodes) item.append(episodeList(download));
-                item.append(...actionControls(download));
+                const actions = actionControls(download);
+                if (actions.length) {
+                    const row = document.createElement("div");
+                    row.className = "rad-row-actions";
+                    row.append(...actions);
+                    item.append(row);
+                }
                 items.append(item);
             }
             if (!items.childNodes.length) {
                 const item = document.createElement("li");
-                item.textContent = view.downloads.length ? "No downloads need attention." : "The queues are empty.";
+                item.textContent = view.downloads.length ? "No downloads match these filters." : "The queues are empty.";
                 items.append(item);
             }
             field("downloads-list").replaceChildren(items);
+            const more = field("downloads-more");
+            more.hidden = shown.length <= downloadLimit;
+            more.textContent = "Showing the first " + downloadLimit + " of " + shown.length + " matching downloads.";
         }
 
         let enabledActions = [];
@@ -2108,6 +2440,7 @@ const DeskAnalysis = (() => {
         function actionButton(entry, key, statusKey, problems, after) {
             const button = document.createElement("button");
             button.type = "button";
+            button.className = "emby-button raised";
             button.textContent = entry.label;
             button.addEventListener("click", () => runPipeline(statusKey, async () => {
                 try { await runAction(entry.action, key, statusKey, after); }
@@ -2138,15 +2471,22 @@ const DeskAnalysis = (() => {
                     + (view.total > view.requests.length ? " (showing the oldest " + view.requests.length + ")" : "") + ".");
             field("requests-list").replaceChildren(...view.requests.map(request => {
                 const item = document.createElement("li");
-                item.append(row(request.title + (request.year ? " (" + request.year + ")" : "") + (request.is4k ? " · 4K" : ""), [
-                    request.type === "movie" ? "Movie" : "Series",
-                    request.seasons?.length ? "season" + (request.seasons.length === 1 ? " " : "s ") + request.seasons.join(", ") : null,
-                    request.requestedBy ? "requested by " + request.requestedBy : null,
-                    request.requestedAt ? ageText(request.requestedAt, now) : null
-                ].filter(Boolean).join(" · ")));
-                item.append(...requestActions.filter(entry => enabledActions.includes(entry.action))
+                item.dataset.severity = "attention";
+                item.append(headedRow(request.title + (request.year ? " (" + request.year + ")" : ""), "neutral",
+                    (request.type === "movie" ? "Movie" : "Series") + (request.is4k ? " · 4K" : ""), [
+                        request.seasons?.length ? "season" + (request.seasons.length === 1 ? " " : "s ") + request.seasons.join(", ") : null,
+                        request.requestedBy ? "requested by " + request.requestedBy : null,
+                        request.requestedAt ? ageText(request.requestedAt, now) : null
+                    ].filter(Boolean).join(" · ")));
+                const buttons = requestActions.filter(entry => enabledActions.includes(entry.action))
                     .map(entry => actionButton(entry, "seerr:" + request.id, "requests-summary", requestProblems,
-                        "Check requests again to see the change.")));
+                        "Check requests again to see the change."));
+                if (buttons.length) {
+                    const row = document.createElement("div");
+                    row.className = "rad-row-actions";
+                    row.append(...buttons);
+                    item.append(row);
+                }
                 return item;
             }));
         }
@@ -2182,20 +2522,26 @@ const DeskAnalysis = (() => {
             const coverage = view.subtitleCoverage;
             if (coverage.status !== "read") {
                 status("coverage-summary", coverageProblems[coverage.diagnosticCode] || "Subtitle coverage is unavailable.");
+                field("coverage-chart").replaceChildren();
                 field("coverage-counts").replaceChildren();
                 return;
             }
-            const share = coverage.discoveredFiles ? Math.round(100 * (coverage.externalCandidates || 0) / coverage.discoveredFiles) : 0;
-            status("coverage-summary", [numberFormat.format(coverage.externalCandidates || 0) + " of " + numberFormat.format(coverage.discoveredFiles)
+            const total = coverage.discoveredFiles || 0;
+            const share = total ? Math.round(100 * (coverage.externalCandidates || 0) / total) : 0;
+            status("coverage-summary", [numberFormat.format(coverage.externalCandidates || 0) + " of " + numberFormat.format(total)
                 + " video files have an external SRT candidate (" + share + "%)",
                 Number.isFinite(coverage.embeddedCandidates) ? numberFormat.format(coverage.embeddedCandidates) + " have an embedded candidate" : null,
                 "Audit " + formatDate(coverage.generatedAt) + (coverage.stale ? " (stale)" : "")].filter(Boolean).join(" · "));
-            field("coverage-counts").replaceChildren(...Object.entries(coverage.statusCounts || {})
-                .sort((left, right) => right[1] - left[1]).map(([name, count]) => {
-                    const item = document.createElement("li");
-                    item.append(row(pipelineLabel(name.replaceAll("_", "-")), numberFormat.format(count) + " files"));
-                    return item;
-                }));
+            field("coverage-chart").replaceChildren(chart("Subtitle coverage", [
+                { label: "External SRT candidate", value: coverage.externalCandidates || 0, detail: numberFormat.format(coverage.externalCandidates || 0) + " · " + share + "%" },
+                ...(Number.isFinite(coverage.embeddedCandidates) ? [{ label: "Embedded candidate", value: coverage.embeddedCandidates,
+                    detail: numberFormat.format(coverage.embeddedCandidates) + " · " + (total ? Math.round(100 * coverage.embeddedCandidates / total) : 0) + "%" }] : [])
+            ], Math.max(1, total)));
+            const entries = Object.entries(coverage.statusCounts || {}).sort((left, right) => right[1] - left[1]);
+            field("coverage-counts").replaceChildren(...(entries.length ? [chart("Audit status", entries.map(([name, count]) => ({
+                label: pipelineLabel(name.replaceAll("_", "-")).replace(/\bsrt\b/gi, "SRT"), value: count, detail: numberFormat.format(count) + " files",
+                tone: /^(no|none)|invalid|unmet|unknown|image/i.test(name) ? "warning" : undefined
+            })))] : []));
         }
 
         const helperOutcomes = { ok: "OK", warning: "Warning", failed: "Failed", running: "Running" };
@@ -2212,18 +2558,32 @@ const DeskAnalysis = (() => {
             field("helpers-list").replaceChildren(...helpers.map(helper => {
                 const item = document.createElement("li");
                 if (helper.status !== "read") {
-                    item.append(row(helper.label, helperProblems[helper.diagnosticCode] || "unavailable"));
+                    item.append(headedRow(helper.label, "neutral", "Not set up", helperProblems[helper.diagnosticCode] || "unavailable"));
                     return item;
                 }
                 item.dataset.severity = helper.outcome === "failed" ? "problem" : helper.outcome === "warning" || helper.stale ? "attention" : "info";
-                item.append(row(helper.label + " · " + (helperOutcomes[helper.outcome] || helper.outcome) + (helper.stale ? " (stale)" : ""), [
-                    "updated " + ageText(helper.updatedAt, now),
-                    helper.lastSuccessAt && helper.outcome !== "ok" ? "last success " + ageText(helper.lastSuccessAt, now) : null,
-                    helper.diagnosticCode ? pipelineLabel(helper.diagnosticCode) : null,
-                    ...Object.entries(helper.counts || {}).map(([name, count]) => pipelineLabel(name) + " " + numberFormat.format(count))
-                ].filter(Boolean).join(" · ")));
+                item.append(headedRow(helper.label, helper.outcome === "failed" ? "critical" : helper.outcome === "warning" || helper.stale ? "warning" : "ok",
+                    (helperOutcomes[helper.outcome] || helper.outcome) + (helper.stale ? " (stale)" : ""), [
+                        "updated " + ageText(helper.updatedAt, now),
+                        helper.lastSuccessAt && helper.outcome !== "ok" ? "last success " + ageText(helper.lastSuccessAt, now) : null,
+                        helper.diagnosticCode ? pipelineLabel(helper.diagnosticCode) : null,
+                        ...Object.entries(helper.counts || {}).map(([name, count]) => pipelineLabel(name) + " " + numberFormat.format(count))
+                    ].filter(Boolean).join(" · ")));
                 return item;
             }));
+        }
+
+        async function loadLocalTools() {
+            const tools = await read(pipelinePath + "LocalTools", undefined, 128 * 1024);
+            if (tools.enabled === false) {
+                status("coverage-summary", "Local helper jobs are turned off. Turn them on in Settings → Media Management if this server runs the helper scripts.");
+                field("coverage-chart").replaceChildren();
+                field("coverage-counts").replaceChildren();
+                field("helpers-list").replaceChildren();
+                return;
+            }
+            renderCoverage(tools);
+            renderHelpers(tools.helpers);
         }
 
         async function loadPipeline() {
@@ -2281,21 +2641,13 @@ const DeskAnalysis = (() => {
         }
 
         field("pipeline-config-load").addEventListener("click", () => runPipeline("pipeline-config-status", loadPipelineSettings));
-        field("pipeline-reload").addEventListener("click", () => runPipeline("pipeline-summary", loadPipeline));
+        field("pipeline-reload").addEventListener("click", () => runPipeline("pipeline-summary", loadMediaTab));
         field("downloads-load").addEventListener("click", () => runPipeline("downloads-summary", () => loadDownloads(Boolean(pipelineDownloads))));
-        field("downloads-all").addEventListener("change", () => renderDownloads(pipelineDownloads));
+        for (const name of ["downloads-filter", "downloads-service", "downloads-sort"])
+            field(name).addEventListener("change", () => renderDownloads(pipelineDownloads));
+        field("overview-media-open").addEventListener("click", () => selectTab(pipelineTab, true));
         field("requests-load").addEventListener("click", () => runPipeline("requests-summary", loadRequests));
-        field("coverage-load").addEventListener("click", () => runPipeline("coverage-summary", async () => {
-            const tools = await read(pipelinePath + "LocalTools", undefined, 128 * 1024);
-            if (tools.enabled === false) {
-                status("coverage-summary", "Local helper jobs are turned off. Turn them on in Settings → Media Management if this server runs the helper scripts.");
-                field("coverage-counts").replaceChildren();
-                field("helpers-list").replaceChildren();
-                return;
-            }
-            renderCoverage(tools);
-            renderHelpers(tools.helpers);
-        }));
+        field("coverage-load").addEventListener("click", () => runPipeline("coverage-summary", loadLocalTools));
         field("actions-form").addEventListener("submit", event => {
             event.preventDefault();
             void runPipeline("actions-status", async () => {
@@ -2388,6 +2740,9 @@ const DeskAnalysis = (() => {
             field("usage-users").hidden = true;
             field("usage-popular").hidden = true;
             pipelineTab.hidden = true;
+            field("overview-media").hidden = true;
+            mediaStatus = null;
+            pipelineDownloads = null;
             pipelineConfig = null;
             resetPipelineSecrets();
             field("pipeline-config").hidden = true;
@@ -2462,6 +2817,7 @@ const DeskAnalysis = (() => {
                     }
                 }
                 await perform(() => overview(info));
+                void loadMediaOverview();
                 if (!current.signal.aborted) {
                     status("status", "");
                     playbackTimer = setInterval(pollPlayback, 10_000);
@@ -2470,6 +2826,7 @@ const DeskAnalysis = (() => {
                         if (!overviewVisible() || busy) return;
                         try {
                             await restoreDashboard();
+                            await loadMediaOverview();
                         } catch { /* keep the previous charts if the refresh is unavailable */ }
                     }, 60_000);
                 }
@@ -2480,6 +2837,7 @@ const DeskAnalysis = (() => {
 
         field("refresh").addEventListener("click", () => perform(async () => {
             await overview();
+            await loadMediaOverview();
             if (!signal.aborted) status("status", "");
         }));
         for (const [action, output, operation] of [
@@ -2523,6 +2881,10 @@ const DeskAnalysis = (() => {
             pipelineConfig = null;
             resetPipelineSecrets();
             field("pipeline-services").replaceChildren();
+            for (const name of ["pipeline-metrics", "overview-media-metrics", "overview-media-services", "overview-media-stages",
+                "downloads-list", "downloads-stages", "requests-list", "coverage-chart", "coverage-counts", "helpers-list"]) field(name).replaceChildren();
+            mediaStatus = null;
+            pipelineDownloads = null;
             field("pipeline-config").hidden = true;
             field("settings-form").hidden = true;
             field("panels").hidden = true;

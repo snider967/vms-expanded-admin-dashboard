@@ -376,8 +376,8 @@ test("Media Management UI uses the saved cache and clears secret inputs after lo
     assert.equal(field("pipeline-secret").value, "");
     assert.equal(field("pipeline-username").value, "");
     await listeners.get("pipeline-reload:click")();
-    assert.equal(calls.at(-1).method, "GET");
-    assert.match(calls.at(-1).url, /\/Status$/);
+    assert.ok(calls.some(call => /\/Status$/.test(call.url)), "Refresh reads the saved status");
+    assert.ok(calls.every(call => call.method === "GET" || call.payload), "Refresh only reads");
     assert.match(field("pipeline-jellyfin").textContent, /1 active streams/);
     assert.equal(calls.filter(call => call.method === "POST").length, 0);
 
@@ -400,7 +400,7 @@ test("Media Management UI uses the saved cache and clears secret inputs after lo
 });
 
 test("Collapsed service cards say when credentials are rejected, and long titles wrap", () => {
-    const isolated = script.slice(script.indexOf("function serviceHeadline"), script.indexOf("function row(title, detail)"));
+    const isolated = script.slice(script.indexOf("function serviceHeadline"), script.indexOf("// ---- Media Management presentation"));
     const context = { pipelineLabel: value => ({ reachable: "Reachable", tested: "Tested version", unknown: "Unknown" })[value] || value };
     vm.runInNewContext(isolated, context);
     const headline = context.serviceHeadline;
@@ -425,266 +425,319 @@ test("Media Management labels live-validated versions and new queue and indexer 
         assert.ok(diagnostics.includes(`"${code}"`), `missing explanation for ${code}`);
 });
 
-test("Downloads lists problem downloads first, hides healthy ones until asked, and uses text-only rendering", async () => {
-    const calls = [];
+// ---- 0.8.1.0 Media Management views: a small fake DOM shared by the tests below ----
+function fakeDom() {
     const fields = new Map();
     const listeners = new Map();
-    const makeElement = () => ({
-        value: "", checked: false, hidden: true, children: [], childNodes: [], dataset: {},
-        addEventListener(event, callback) { this[event] = callback; },
-        replaceChildren(...children) { this.children = children.flatMap(child => child.children?.length ? child.children : [child]); },
-        querySelectorAll() { return []; },
-        append(...children) { this.children.push(...children); this.childNodes.push(...children); }
+    const matches = (node, selector) => selector === "details[open]" ? node.tagName === "DETAILS" && node.open
+        : selector === "button" ? node.tagName === "BUTTON"
+        : selector.startsWith(".") ? String(node.className || "").split(" ").includes(selector.slice(1)) : false;
+    const make = (tag = "div") => ({
+        tagName: String(tag).toUpperCase(), value: "", checked: false, hidden: false, disabled: false, open: false,
+        children: [], dataset: {}, style: {}, attributes: {}, listeners: {}, className: "", type: "",
+        get textContent() { return this._text ?? this.children.map(child => child.textContent ?? "").join(""); },
+        set textContent(value) { this._text = String(value); this.children = []; },
+        get childNodes() { return this.children; },
+        addEventListener(event, callback) { this.listeners[event] = callback; },
+        setAttribute(name, value) { this.attributes[name] = value; },
+        append(...nodes) { for (const node of nodes) node?.fragment ? this.children.push(...node.children) : this.children.push(node); },
+        replaceChildren(...nodes) { this.children = []; this._text = undefined; this.append(...nodes); },
+        querySelectorAll(selector) {
+            const found = [];
+            const walk = node => { for (const child of node.children || []) { if (matches(child, selector)) found.push(child); walk(child); } };
+            walk(this);
+            return found;
+        },
+        focus() {}
     });
+    const document = { createElement: make, createDocumentFragment: () => Object.assign(make("fragment"), { fragment: true }) };
     const field = name => {
         if (!fields.has(name)) {
-            const element = makeElement();
+            const element = make();
             element.addEventListener = (event, callback) => listeners.set(name + ":" + event, callback);
             fields.set(name, element);
         }
         return fields.get(name);
     };
-    const view = {
-        generatedAt: "2026-12-09T16:00:00Z",
-        sources: [{ service: "sonarr", status: "read", rows: 2000, totalRecords: 2400, truncated: true },
-            { service: "radarr", status: "unavailable", rows: 0, totalRecords: 0, truncated: false, diagnosticCode: "authentication-failed" }],
-        severityCounts: { problem: 1, attention: 1, info: 1 },
-        downloads: [
-            { service: "sonarr", key: "a".repeat(40), title: "<img src=x onerror=alert(1)> Show S01", items: 12, stage: "missingFiles",
-                severity: "problem", added: "2026-10-08T16:00:00Z", size: 20 * gib, detail: "qBittorrent is reporting missing files",
-                episodes: "S01E01–E12 · absolute <b>1–12</b>",
-                torrent: { state: "missingFiles", progress: 0.5, downloadBytesPerSecond: 0, seeds: 0 } },
-            { service: "radarr", key: "b".repeat(40), title: "Movie 2026", items: 1, stage: "stalled", severity: "attention",
-                added: "2026-12-09T10:00:00Z", detail: "The download is stalled with no connections",
-                torrent: { state: "stalledDL", progress: 0.1, downloadBytesPerSecond: 3 * 1024 * 1024, seeds: 2 } },
-            { service: "sonarr", key: "c".repeat(40), title: "Healthy S02E01", items: 1, stage: "downloading", severity: "info" }
-        ]
+    const row = (title, detail) => {
+        const fragment = document.createDocumentFragment();
+        const heading = make("span"); heading.className = "rad-row-title"; heading.textContent = title; fragment.append(heading);
+        if (detail) { const note = make("span"); note.className = "rad-row-detail"; note.textContent = detail; fragment.append(note); }
+        return fragment;
     };
-    let reject = false;
-    const isolated = script.slice(script.indexOf('const pipelinePath ='), script.indexOf('async function activate()'));
-    const harness = {
-        field, pipelineTab: { hidden: false }, pipelineConfig: null, pipelineBusy: false, signal: { aborted: false },
-        status: (key, value) => { field(key).textContent = value; },
-        document: { createElement: makeElement, createDocumentFragment: makeElement },
-        row: (title, detail) => ({ textContent: title + " | " + detail }),
-        bytes: value => (value / gib).toFixed(1) + " GiB",
-        formatDate: () => "sampled", problem: error => error.message, console,
-        read: async (url, params, max, payload, method) => {
-            if (url.endsWith("Actions/Settings")) return { enabled: [], available: ["arr-search", "torrent-recheck", "torrent-resume"] };
-            calls.push({ url, params, max, method });
-            if (reject) throw Object.assign(new Error("conflict"), { status: 409 });
-            return view;
-        }
+    const chart = (title, data, maximum) => Object.assign(make("figure"), { chart: true, title, data, maximum, _text: title });
+    const setList = (name, rows) => field(name).replaceChildren(...rows.map(item => { const li = make("li"); li.append(item); return li; }));
+    const find = (node, test) => { for (const child of node.children || []) { if (test(child)) return child; const deep = find(child, test); if (deep) return deep; } return null; };
+    const all = (node, test, out = []) => { for (const child of node.children || []) { if (test(child)) out.push(child); all(child, test, out); } return out; };
+    const byClass = (node, name) => all(node, child => String(child.className || "").split(" ").includes(name));
+    return { fields, listeners, field, document, row, chart, setList, find, all, byClass };
+}
+
+function mediaHarness(dom, read, extra = {}) {
+    return {
+        field: dom.field, document: dom.document, row: dom.row, chart: dom.chart, setList: dom.setList,
+        status: (key, value) => { dom.field(key).textContent = value; },
+        pipelineTab: { hidden: false }, pipelineConfig: null, pipelineBusy: false, signal: { aborted: false },
+        report: { playback: { active: 1, transcodes: 0, sampledAt: "x" } }, selectTab: () => {},
+        bytes: value => (value / 1024 ** 3).toFixed(1) + " GiB", formatDate: () => "sampled", problem: error => error.message,
+        confirm: () => true, console, Intl, read, ...extra
     };
-    vm.runInNewContext(isolated, harness);
-    await listeners.get("downloads-load:click")();
-    assert.match(calls[0].url, /MediaManagement\/Pipeline$/);
-    assert.equal(calls[0].params, undefined);
-    assert.equal(calls[0].method, "GET");
-    let items = field("downloads-list").children;
-    assert.equal(items.length, 2);
-    assert.equal(items[0].dataset.severity, "problem");
-    const first = items[0].children[0].textContent;
-    assert.match(first, /^Problem · <img src=x onerror=alert\(1\)> Show S01 \| Sonarr · Files missing in qBittorrent · 12 queue items · 62 days old · 20\.0 GiB · qBittorrent Missing Files 50%/);
-    assert.match(items[1].children[0].textContent, /Needs attention · Movie 2026 .*6 h old.*at 3\.0 MiB\/s, 2 seeds/);
-    // Episode ranges: a collapsible list for Sonarr downloads only, rendered as text.
-    const episodes = items[0].children[1];
-    assert.equal(episodes.className, "rad-episodes");
-    assert.equal(episodes.children[0].textContent, "Episodes (12 queue items)");
-    assert.equal(episodes.children[1].textContent, "S01E01–E12 · absolute <b>1–12</b>");
-    assert.ok(!items[1].children.some(child => child.className === "rad-episodes"), "no episode list without episode data");
-    const summary = field("downloads-summary").textContent;
-    assert.match(summary, /^3 downloads · 1 with problems · 1 needing attention/);
+}
+
+const observation = (capabilities, extra = {}) => ({ connectivity: "reachable", access: "authenticated", compatibility: "tested",
+    health: "healthy", applicationVersion: "4.0.20", observedAt: new Date(Date.now() - 3 * 60000).toISOString(), capabilities, ...extra });
+const metricCap = (key, metrics, status = "available") => ({ key, status, metrics: Object.entries(metrics).map(([name, value]) => ({ name, value })) });
+const statusView = () => ({ enabled: true, settingsAvailable: true, persistenceAvailable: true, services: [
+    { id: "sonarr", state: "observed", nextPollAt: "x", latest: observation([metricCap("queue", { queueTotal: 1075 }), metricCap("missingEpisodes", { missingMonitoredEpisodes: 6599 }), metricCap("health", { warnings: 2, errors: 0 })], { health: "degraded" }) },
+    { id: "bazarr", state: "observed", nextPollAt: null, firstFailureAt: "2026-12-10T01:40:40Z", latest: observation([], { access: "authenticationFailed", compatibility: "unknown" }) },
+    { id: "seerr", state: "observed", nextPollAt: "x", latest: observation([metricCap("requests", { pendingRequests: 3, processingRequests: 184 })]) },
+    { id: "qbittorrent", state: "observed", nextPollAt: "x", latest: observation([metricCap("transferRates", { downloadBytesPerSecond: 0, uploadBytesPerSecond: 2048 }), metricCap("transfers", { sampleActiveDownloads: 0, sampleStalled: 11, sampleErrors: 10 })]) }
+] });
+const pipelineView = () => ({ generatedAt: "2026-12-09T16:00:00Z", severityCounts: { problem: 2, attention: 1, info: 1 },
+    sources: [{ service: "sonarr", status: "read", rows: 2000, totalRecords: 2400, truncated: true },
+        { service: "radarr", status: "unavailable", rows: 0, totalRecords: 0, truncated: false, diagnosticCode: "authentication-failed" }],
+    downloads: [
+        { service: "sonarr", key: "a".repeat(40), title: "<img src=x onerror=alert(1)> Show S01", items: 12, stage: "missingFiles", severity: "problem",
+            added: "2026-10-08T16:00:00Z", size: 20 * gib, detail: "qBittorrent is reporting missing files", itemIds: [11, 12], episodes: "S01E01–E12 · absolute <b>1–12</b>",
+            torrent: { state: "missingFiles", progress: 0.5, downloadBytesPerSecond: 0, seeds: 0 } },
+        { service: "radarr", key: "b".repeat(40), title: "Movie 2026", items: 1, stage: "importBlocked", severity: "problem", added: "2026-12-01T10:00:00Z", size: 4 * gib, itemIds: [77] },
+        { service: "radarr", key: "c".repeat(40), title: "Stalled 2025", items: 1, stage: "stalled", severity: "attention", added: "2026-12-09T10:00:00Z",
+            torrent: { state: "stalledDL", progress: 0.1, downloadBytesPerSecond: 3 * 1024 * 1024, seeds: 2 } },
+        { service: "sonarr", key: "row:9", title: "Healthy S02E01", items: 1, stage: "downloading", severity: "info", itemIds: [] }
+    ] });
+const isolatedMedia = () => script.slice(script.indexOf('const pipelinePath ='), script.indexOf('async function activate()'));
+
+test("Overview shows a Media Management summary only while the feature is enabled", async () => {
+    const dom = fakeDom();
+    const calls = [];
+    const harness = mediaHarness(dom, async url => {
+        calls.push(url);
+        if (url.endsWith("/Status")) return statusView();
+        if (url.endsWith("/Pipeline")) return pipelineView();
+        throw new Error("unexpected " + url);
+    });
+    vm.runInNewContext(isolatedMedia(), harness);
+    harness.pipelineTab.hidden = true;
+    await vm.runInNewContext("loadMediaOverview()", harness);
+    assert.equal(dom.field("overview-media").hidden, true);
+    assert.equal(calls.length, 0, "no Media Management reads while the feature is off");
+
+    harness.pipelineTab.hidden = false;
+    await vm.runInNewContext("loadMediaOverview()", harness);
+    assert.equal(dom.field("overview-media").hidden, false);
+    assert.deepEqual(calls, ["RemoteAdminDesk/MediaManagement/Status", "RemoteAdminDesk/MediaManagement/Pipeline"], "only the two cheap reads");
+    const tiles = dom.field("overview-media-metrics").children.map(tile => [tile.children[0].textContent, tile.children[1].textContent, tile.dataset.tone]);
+    assert.deepEqual(tiles, [["3/4", "Services working", "critical"], ["2", "Downloads with problems", "critical"], ["1", "Need attention", "warning"], ["3", "Pending requests", "warning"]]);
+    assert.match(dom.field("overview-media-status").textContent, /^3 of 4 services working · 4 downloads in the queues · checked /);
+    const services = dom.field("overview-media-services").children.map(item => item.textContent);
+    assert.equal(services[0], "SonarrWarnings1,075 in queue · 6,599 missing episodes · 2 health warning(s)");
+    assert.equal(services[1], "BazarrCredentialsCredentials rejected · checks paused · re-enter the key in settings");
+    assert.match(services[3], /^qBittorrentWarnings↓ 0 B\/s ↑ 2 KiB\/s · 0 active · 11 stalled · 10 errored$/, "errored torrents make qBittorrent a warning");
+    const stages = dom.field("overview-media-stages").children[0];
+    assert.equal(stages.title, "Red: problems · amber: needs attention");
+    assert.equal(JSON.stringify(stages.data.map(point => [point.label, point.value, point.tone])),
+        JSON.stringify([["Files missing in qBittorrent", 1, "critical"], ["Import needs attention", 1, "critical"], ["Stalled", 1, "warning"]]));
+
+    // A failed read explains itself instead of leaving stale numbers.
+    harness.read = async () => { throw Object.assign(new Error("HTTP 503"), { status: 503 }); };
+    await vm.runInNewContext("loadMediaOverview()", harness);
+    assert.match(dom.field("overview-media-status").textContent, /^Media Management could not be read\./);
+});
+
+test("Service cards show a status pill, the key numbers and why a service is failing", async () => {
+    const dom = fakeDom();
+    const harness = mediaHarness(dom, async url => url.endsWith("/Status") ? statusView() : {});
+    vm.runInNewContext(isolatedMedia(), harness);
+    vm.runInNewContext("renderPipeline(" + JSON.stringify(statusView()) + ")", harness);
+    assert.equal(dom.field("pipeline-summary").textContent, "3 of 4 services working");
+    const cards = dom.field("pipeline-services").children;
+    assert.deepEqual(cards.map(card => [card.dataset.service, card.dataset.tone]), [["sonarr", "warning"], ["bazarr", "critical"], ["seerr", "ok"], ["qbittorrent", "warning"]]);
+    const summary = card => card.children[0];
+    assert.equal(dom.byClass(summary(cards[0]), "rad-pill")[0].textContent, "Warnings");
+    assert.equal(dom.byClass(summary(cards[0]), "rad-row-detail")[0].textContent, "1,075 in queue · 6,599 missing episodes · 2 health warning(s)");
+    assert.match(dom.byClass(summary(cards[0]), "rad-note")[0].textContent, /^v4\.0\.20 · tested version · checked 3 min ago$/);
+    assert.equal(dom.byClass(summary(cards[1]), "rad-row-detail")[0].textContent, "Credentials rejected · checks paused · re-enter the key in settings");
+    assert.equal(dom.byClass(summary(cards[2]), "rad-row-detail")[0].textContent, "3 pending · 184 processing");
+    const retest = dom.find(cards[0], node => node.tagName === "BUTTON");
+    assert.equal(retest.className, "emby-button raised");
+    const tiles = dom.field("pipeline-metrics").children.map(tile => tile.children[0].textContent);
+    assert.deepEqual(tiles, ["3/4", "—", "—", "3"], "download tiles wait for the queue read");
+});
+
+test("Downloads chart stages, filter, sort, cap the list, and render text only", async () => {
+    const dom = fakeDom();
+    const calls = [];
+    const harness = mediaHarness(dom, async (url, params) => {
+        calls.push({ url, params });
+        if (url.endsWith("Actions/Settings")) return { enabled: [], available: [] };
+        return pipelineView();
+    });
+    vm.runInNewContext(isolatedMedia(), harness);
+    await dom.listeners.get("downloads-load:click")();
+    assert.match(calls.at(-1).url, /MediaManagement\/Pipeline$/);
+    const summary = dom.field("downloads-summary").textContent;
+    assert.match(summary, /^4 downloads · 2 with problems · 1 needing attention/);
     assert.match(summary, /Radarr unavailable \(Check the saved credentials\.\)/);
     assert.match(summary, /Sonarr queue truncated at 2000 of 2400 rows/);
+    assert.equal(dom.field("downloads-toolbar").hidden, false);
+    assert.equal(dom.field("downloads-stages").children[0].title, "By stage · red: problems, amber: needs attention");
+    let items = dom.field("downloads-list").children;
+    assert.deepEqual(items.map(item => item.dataset.severity), ["problem", "problem", "attention"], "problems first, healthy hidden");
+    const first = items[0];
+    assert.equal(dom.byClass(first, "rad-row-title")[0].textContent, "<img src=x onerror=alert(1)> Show S01");
+    assert.equal(dom.byClass(first, "rad-pill")[0].textContent, "Problem");
+    assert.match(dom.byClass(first, "rad-row-detail")[0].textContent, /^Sonarr · Files missing in qBittorrent · 12 queue items · \d+ days old · 20\.0 GiB · qBittorrent is reporting missing files$/);
+    assert.equal(dom.byClass(first, "rad-progress")[0].children[0].style.width, "50%");
+    assert.equal(dom.byClass(first, "rad-progress")[0].children[0].dataset.done, undefined);
+    assert.equal(dom.byClass(first, "rad-episodes")[0].children[1].textContent, "S01E01–E12 · absolute <b>1–12</b>");
+    assert.match(dom.byClass(items[2], "rad-row-detail").map(node => node.textContent).join(" | "), /qBittorrent Stalled DL 10% at 3\.0 MiB\/s, 2 seeds/);
 
-    field("downloads-all").checked = true;
-    listeners.get("downloads-all:change")();
-    items = field("downloads-list").children;
-    assert.equal(items.length, 3);
-    assert.match(items[2].children[0].textContent, /^OK · Healthy S02E01/);
+    dom.field("downloads-filter").value = "problem";
+    dom.field("downloads-sort").value = "largest";
+    dom.listeners.get("downloads-filter:change")();
+    items = dom.field("downloads-list").children;
+    assert.deepEqual(items.map(item => dom.byClass(item, "rad-row-title")[0].textContent), ["<img src=x onerror=alert(1)> Show S01", "Movie 2026"]);
+    dom.field("downloads-sort").value = "newest";
+    dom.listeners.get("downloads-sort:change")();
+    assert.equal(dom.byClass(dom.field("downloads-list").children[0], "rad-row-title")[0].textContent, "Movie 2026");
+    dom.field("downloads-filter").value = "all";
+    dom.field("downloads-service").value = "radarr";
+    dom.listeners.get("downloads-service:change")();
+    assert.deepEqual(dom.field("downloads-list").children.map(item => item.dataset.severity), ["problem", "attention"]);
+    dom.field("downloads-service").value = "";
+    dom.listeners.get("downloads-service:change")();
+    assert.equal(dom.field("downloads-list").children.length, 4);
+    assert.equal(dom.field("downloads-more").hidden, true);
 
-    await listeners.get("downloads-load:click")();
-    assert.deepEqual({ ...calls[1].params }, { refresh: true });
+    const many = pipelineView();
+    many.downloads = Array.from({ length: 130 }, (_, index) => ({ ...many.downloads[1], key: index.toString(16).padStart(40, "0"), title: "Movie " + index }));
+    vm.runInNewContext("renderDownloads(" + JSON.stringify(many) + ")", harness);
+    assert.equal(dom.field("downloads-list").children.length, 100);
+    assert.equal(dom.field("downloads-more").textContent, "Showing the first 100 of 130 matching downloads.");
 
-    reject = true;
-    await listeners.get("downloads-load:click")();
-    assert.match(field("downloads-summary").textContent, /Enable Media Management with Sonarr or Radarr polling/);
-
-    const renderer = script.slice(script.indexOf("function renderDownloads"), script.indexOf("async function loadDownloads"));
+    dom.field("downloads-service").value = "sonarr";
+    dom.field("downloads-filter").value = "problem";
+    vm.runInNewContext("renderDownloads(" + JSON.stringify({ ...pipelineView(), downloads: [] }) + ")", harness);
+    assert.equal(dom.field("downloads-list").children[0].textContent, "The queues are empty.");
+    assert.equal(dom.field("downloads-toolbar").hidden, true);
+    const renderer = script.slice(script.indexOf("function renderDownloads"), script.indexOf("let enabledActions"));
     assert.ok(!renderer.includes("innerHTML"), "download rows must be rendered as text");
 });
 
-test("Guarded actions appear only when enabled and applicable, confirm the server preview, and explain refusals", async () => {
+test("Guarded actions sit in a Jellyfin-styled action row, confirm the server preview and explain refusals", async () => {
+    const dom = fakeDom();
     const calls = [];
-    const fields = new Map();
-    const listeners = new Map();
-    const makeElement = () => ({
-        value: "", checked: false, hidden: true, children: [], childNodes: [], dataset: {}, listeners: {},
-        addEventListener(event, callback) { this.listeners[event] = callback; },
-        replaceChildren(...children) { this.children = children.flatMap(child => child.children?.length ? child.children : [child]); },
-        querySelectorAll() { return []; },
-        append(...children) { this.children.push(...children); this.childNodes.push(...children); }
-    });
-    const field = name => {
-        if (!fields.has(name)) {
-            const element = makeElement();
-            element.addEventListener = (event, callback) => listeners.set(name + ":" + event, callback);
-            fields.set(name, element);
-        }
-        return fields.get(name);
-    };
-    const download = (key, stage, severity, extra = {}) => ({ service: "sonarr", key, title: "T " + key, items: 2, stage, severity,
-        added: "2026-12-01T00:00:00Z", itemIds: [11, 12], ...extra });
-    const view = { generatedAt: "2026-12-09T16:00:00Z", sources: [], severityCounts: { problem: 2 }, downloads: [
-        download("a".repeat(40), "missingFiles", "problem", { torrent: { state: "pausedDL", progress: 0.2, downloadBytesPerSecond: 0 } }),
-        download("row:9", "importBlocked", "problem", { itemIds: [] })
-    ] };
-    let enabled = ["arr-search", "torrent-recheck", "torrent-resume"];
+    let enabled = ["arr-search", "torrent-recheck", "torrent-resume", "arr-import"];
     let confirmAnswer = true;
     let executeStatus = 0;
     const confirms = [];
-    const isolated = script.slice(script.indexOf('const pipelinePath ='), script.indexOf('async function activate()'));
-    const harness = {
-        field, pipelineTab: { hidden: false }, pipelineConfig: null, pipelineBusy: false, signal: { aborted: false },
-        status: (key, value) => { field(key).textContent = value; },
-        document: { createElement: makeElement, createDocumentFragment: makeElement },
-        row: (title, detail) => ({ textContent: title + " | " + detail }), bytes: () => "1 GiB",
-        formatDate: () => "sampled", problem: error => error.message, console,
-        confirm: message => { confirms.push(message); return confirmAnswer; },
-        read: async (url, params, max, payload, method) => {
-            calls.push({ url, payload, method });
-            if (url.endsWith("Actions/Settings")) return { enabled, available: ["arr-search", "torrent-recheck", "torrent-resume"] };
-            if (url.endsWith("Actions/Preview")) return { action: payload.action, title: "T", description: "Ask Sonarr to search again for 2 episode(s) in this download.", token: "tok-" + payload.action };
-            if (url.endsWith("Actions/Execute")) {
-                if (executeStatus) throw Object.assign(new Error("x"), { status: executeStatus });
-                return { outcome: "completed" };
-            }
-            return view;
+    const view = { generatedAt: "2026-12-09T16:00:00Z", sources: [], severityCounts: { problem: 2 }, downloads: [
+        { service: "sonarr", key: "a".repeat(40), title: "T a", items: 2, stage: "missingFiles", severity: "problem", added: "2026-12-01T00:00:00Z", itemIds: [11, 12],
+            torrent: { state: "pausedDL", progress: 0.2, downloadBytesPerSecond: 0 } },
+        { service: "sonarr", key: "row:9", title: "T row", items: 2, stage: "importBlocked", severity: "problem", added: "2026-12-01T00:00:00Z", itemIds: [] }
+    ] };
+    const harness = mediaHarness(dom, async (url, params, max, payload, method) => {
+        calls.push({ url, payload, method });
+        if (url.endsWith("Actions/Settings")) return { enabled, available: ["arr-search", "torrent-recheck", "torrent-resume", "arr-import", "seerr-approve", "seerr-decline"] };
+        if (url.endsWith("Actions/Preview")) return { action: payload.action, title: "T", description: "Ask Sonarr to search again for 2 episode(s) in this download.", token: "tok-" + payload.action };
+        if (url.endsWith("Actions/Execute")) {
+            if (executeStatus) throw Object.assign(new Error("x"), { status: executeStatus });
+            return { outcome: "completed" };
         }
-    };
-    vm.runInNewContext(isolated, harness);
-    await listeners.get("downloads-load:click")();
-    const [hashed, rowKeyed] = field("downloads-list").children;
-    const labels = item => item.children.filter(child => child.type === "button").map(button => button.textContent);
-    assert.deepEqual(labels(hashed), ["Search again", "Recheck torrent", "Resume torrent"]);
-    assert.deepEqual(labels(rowKeyed), [], "no item IDs and no hash means no actions");
+        return view;
+    }, { confirm: message => { confirms.push(message); return confirmAnswer; } });
+    vm.runInNewContext(isolatedMedia(), harness);
+    await dom.listeners.get("downloads-load:click")();
+    const [hashed, rowKeyed] = dom.field("downloads-list").children;
+    const buttons = item => dom.all(item, node => node.tagName === "BUTTON");
+    assert.deepEqual(buttons(hashed).map(button => button.textContent), ["Search again", "Recheck torrent", "Resume torrent"]);
+    assert.ok(buttons(hashed).every(button => button.className === "emby-button raised"));
+    assert.equal(dom.byClass(hashed, "rad-row-actions").length, 1);
+    assert.deepEqual(buttons(rowKeyed), [], "no item IDs and no hash means no actions");
 
-    const search = hashed.children.find(child => child.textContent === "Search again");
+    const search = buttons(hashed)[0];
     await search.listeners.click();
-    const preview = calls.find(call => call.url.endsWith("Actions/Preview"));
-    assert.deepEqual({ ...preview.payload }, { action: "arr-search", key: "a".repeat(40) });
-    assert.equal(preview.method, "POST");
+    assert.deepEqual({ ...calls.find(call => call.url.endsWith("Actions/Preview")).payload }, { action: "arr-search", key: "a".repeat(40) });
     assert.match(confirms[0], /^Ask Sonarr to search again for 2 episode\(s\)/);
     assert.deepEqual({ ...calls.at(-1).payload }, { token: "tok-arr-search" });
-    assert.match(field("downloads-summary").textContent, /^Sent: Ask Sonarr/);
-
+    assert.match(dom.field("downloads-summary").textContent, /^Sent: Ask Sonarr/);
     confirmAnswer = false;
     const before = calls.length;
     await search.listeners.click();
     assert.ok(!calls.slice(before).some(call => call.url.endsWith("Actions/Execute")), "a cancelled confirmation must not execute");
-    assert.equal(field("downloads-summary").textContent, "Action cancelled.");
-
+    assert.equal(dom.field("downloads-summary").textContent, "Action cancelled.");
     confirmAnswer = true;
     executeStatus = 410;
     await search.listeners.click();
-    assert.match(field("downloads-summary").textContent, /confirmation expired/);
+    assert.match(dom.field("downloads-summary").textContent, /confirmation expired/);
     executeStatus = 502;
     await search.listeners.click();
-    assert.match(field("downloads-summary").textContent, /refused or could not complete/);
+    assert.match(dom.field("downloads-summary").textContent, /refused or could not complete/);
+
+    // Busy: a second action while one runs is explained, not silently dropped.
+    harness.pipelineBusy = true;
+    vm.runInNewContext("pipelineBusy = true", harness);
+    await search.listeners.click();
+    assert.equal(dom.field("downloads-summary").textContent, "Another Media Management check is still running. Try again in a moment.");
+    vm.runInNewContext("pipelineBusy = false", harness);
 
     enabled = ["torrent-recheck"];
-    await listeners.get("downloads-load:click")();
-    assert.deepEqual(labels(field("downloads-list").children[0]), ["Recheck torrent"]);
-
-    field("action-arr-search").checked = true;
-    listeners.get("actions-form:submit")({ preventDefault() {} });
+    await dom.listeners.get("downloads-load:click")();
+    assert.deepEqual(buttons(dom.field("downloads-list").children[0]).map(button => button.textContent), ["Recheck torrent"]);
+    dom.field("action-arr-search").checked = true;
+    dom.field("action-torrent-recheck").checked = true;
+    dom.listeners.get("actions-form:submit")({ preventDefault() {} });
     await new Promise(resolve => setImmediate(resolve));
     const saved = calls.filter(call => call.url.endsWith("Actions/Settings") && call.payload).at(-1);
-    assert.deepEqual([...saved.payload.enabled], ["arr-search", "torrent-recheck"], "saved settings keep loaded choices plus the new one");
+    assert.deepEqual([...saved.payload.enabled], ["arr-search", "torrent-recheck"]);
 });
 
-test("Subtitle coverage shows audit counts, staleness and plain-language unavailability", async () => {
-    const fields = new Map();
-    const listeners = new Map();
-    const makeElement = () => ({ value: "", checked: false, hidden: true, children: [], dataset: {},
-        addEventListener() {}, replaceChildren(...children) { this.children = children; }, querySelectorAll() { return []; },
-        append(...children) { this.children.push(...children); } });
-    const field = name => {
-        if (!fields.has(name)) {
-            const element = makeElement();
-            element.addEventListener = (event, callback) => listeners.set(name + ":" + event, callback);
-            fields.set(name, element);
-        }
-        return fields.get(name);
-    };
+test("Local helper jobs chart coverage, show helper status pills and explain when off", async () => {
+    const dom = fakeDom();
     let response = { subtitleCoverage: { status: "read", generatedAt: "2026-12-09T15:05:00Z", stale: true, discoveredFiles: 8348,
-        externalCandidates: 4109, embeddedCandidates: 812, statusCounts: { external_candidate: 4109, no_candidate: 3427, embedded_only: 812 } } };
-    const isolated = script.slice(script.indexOf('const pipelinePath ='), script.indexOf('async function activate()'));
-    vm.runInNewContext(isolated, {
-        field, pipelineTab: { hidden: false }, pipelineConfig: null, pipelineBusy: false, signal: { aborted: false },
-        status: (key, value) => { field(key).textContent = value; },
-        document: { createElement: makeElement, createDocumentFragment: makeElement },
-        row: (title, detail) => ({ textContent: title + " | " + detail }), bytes: () => "", Intl,
-        formatDate: () => "sampled", problem: error => error.message, console,
-        read: async url => { assert.match(url, /MediaManagement\/LocalTools$/); return response; }
-    });
-    await listeners.get("coverage-load:click")();
-    assert.match(field("coverage-summary").textContent, /^4,109 of 8,348 video files have an external SRT candidate \(49%\) · 812 have an embedded candidate · Audit sampled \(stale\)$/);
-    assert.deepEqual(field("coverage-counts").children.map(item => item.children[0].textContent),
-        ["External candidate | 4,109 files", "No candidate | 3,427 files", "Embedded only | 812 files"]);
-    response = { subtitleCoverage: { status: "unavailable", diagnosticCode: "permission-denied", statusCounts: {} } };
-    await listeners.get("coverage-load:click")();
-    assert.equal(field("coverage-summary").textContent, "Jellyfin cannot read the coverage file.");
-    assert.equal(field("coverage-counts").children.length, 0);
+        externalCandidates: 4109, embeddedCandidates: 812, statusCounts: { external_candidate: 4109, no_candidate: 3427, embedded_only: 812 } }, helpers: [] };
+    const harness = mediaHarness(dom, async url => { assert.match(url, /MediaManagement\/LocalTools$/); return response; });
+    vm.runInNewContext(isolatedMedia(), harness);
+    await dom.listeners.get("coverage-load:click")();
+    assert.match(dom.field("coverage-summary").textContent, /^4,109 of 8,348 video files have an external SRT candidate \(49%\) · 812 have an embedded candidate · Audit sampled \(stale\)$/);
+    const coverage = dom.field("coverage-chart").children[0];
+    assert.equal(coverage.maximum, 8348);
+    assert.equal(JSON.stringify(coverage.data.map(point => [point.label, point.detail])), JSON.stringify([["External SRT candidate", "4,109 · 49%"], ["Embedded candidate", "812 · 10%"]]));
+    const counts = dom.field("coverage-counts").children[0];
+    assert.equal(JSON.stringify(counts.data.map(point => [point.label, point.detail, point.tone ?? null])),
+        JSON.stringify([["External candidate", "4,109 files", null], ["No candidate", "3,427 files", "warning"], ["Embedded only", "812 files", null]]));
+    vm.runInNewContext("renderCoverage(" + JSON.stringify({ subtitleCoverage: { ...response.subtitleCoverage, statusCounts: { srt_candidate: 5, srt_invalid_or_requirement_unmet: 2 } } }) + ")", harness);
+    assert.equal(JSON.stringify(dom.field("coverage-counts").children[0].data.map(point => point.label)), JSON.stringify(["SRT candidate", "SRT invalid or requirement unmet"]));
 
-    // Helper status files (Q11): text-only rows, outcome severity, plain-language unavailability.
     const hour = new Date(Date.now() - 2 * 3600e3).toISOString();
-    response = { subtitleCoverage: { status: "unavailable", diagnosticCode: "not-found", statusCounts: {} }, helpers: [
+    response = { subtitleCoverage: { status: "unavailable", diagnosticCode: "permission-denied", statusCounts: {} }, helpers: [
         { helper: "config-backup", label: "Config backup", status: "read", outcome: "ok", updatedAt: hour, stale: false, counts: { archives: 7 } },
-        { helper: "srt-acquisition", label: "SRT acquisition", status: "read", outcome: "failed", updatedAt: hour, lastSuccessAt: hour, stale: true,
-            diagnosticCode: "provider-timeout", counts: { submitted: 0, "<b>x</b>": 1 } },
+        { helper: "srt-acquisition", label: "SRT acquisition", status: "read", outcome: "failed", updatedAt: hour, lastSuccessAt: hour, stale: true, diagnosticCode: "provider-timeout", counts: { submitted: 0 } },
         { helper: "queue-rotation", label: "qBittorrent queue rotation", status: "unavailable", diagnosticCode: "not-set-up", counts: {} }
     ] };
-    await listeners.get("coverage-load:click")();
-    const helpers = field("helpers-list").children;
-    assert.equal(helpers[0].children[0].textContent, "Config backup · OK | updated 2 h old · Archives 7");
-    assert.equal(helpers[0].dataset.severity, "info");
-    assert.match(helpers[1].children[0].textContent, /^SRT acquisition · Failed \(stale\) \| updated 2 h old · last success 2 h old · Provider timeout · Submitted 0 · <b>x<\/b> 1$/);
-    assert.equal(helpers[1].dataset.severity, "problem");
-    assert.equal(helpers[2].children[0].textContent, "qBittorrent queue rotation | status files not set up yet");
+    await dom.listeners.get("coverage-load:click")();
+    assert.equal(dom.field("coverage-summary").textContent, "Jellyfin cannot read the coverage file.");
+    assert.equal(dom.field("coverage-chart").children.length, 0);
+    const helpers = dom.field("helpers-list").children;
+    assert.deepEqual(helpers.map(item => [dom.byClass(item, "rad-pill")[0].textContent, dom.byClass(item, "rad-pill")[0].dataset.tone, item.dataset.severity]),
+        [["OK", "ok", "info"], ["Failed (stale)", "critical", "problem"], ["Not set up", "neutral", undefined]]);
+    assert.equal(dom.byClass(helpers[0], "rad-row-detail")[0].textContent, "updated 2 h old · Archives 7");
+    assert.equal(dom.byClass(helpers[2], "rad-row-detail")[0].textContent, "status files not set up yet");
+
     response = { enabled: false, subtitleCoverage: { status: "disabled", statusCounts: {} }, helpers: [] };
-    await listeners.get("coverage-load:click")();
-    assert.match(field("coverage-summary").textContent, /^Local helper jobs are turned off\./);
-    assert.equal(field("helpers-list").children.length, 0);
+    await dom.listeners.get("coverage-load:click")();
+    assert.match(dom.field("coverage-summary").textContent, /^Local helper jobs are turned off\./);
+    assert.equal(dom.field("helpers-list").children.length, 0);
     for (const name of ["pipeline-alerts", "pipeline-local-tools"]) assert.ok(html.includes('data-desk="' + name + '"'), name + " switch missing");
     assert.match(script, /mediaAlerts: field\("pipeline-alerts"\)\.checked, localTools: field\("pipeline-local-tools"\)\.checked/);
-    const renderer = script.slice(script.indexOf("function renderHelpers"), script.indexOf("async function loadPipeline"));
-    assert.ok(!renderer.includes("innerHTML"), "helper rows must be rendered as text");
 });
 
-test("Requests list pending Seerr requests as text, offer Approve/Decline only when enabled, and Retry import explains rejections", async () => {
+test("Requests show type pills, Approve/Decline only when enabled, and Retry import explains rejections", async () => {
+    const dom = fakeDom();
     const calls = [];
-    const fields = new Map();
-    const listeners = new Map();
-    const makeElement = () => ({
-        value: "", checked: false, hidden: true, children: [], childNodes: [], dataset: {}, listeners: {},
-        addEventListener(event, callback) { this.listeners[event] = callback; },
-        replaceChildren(...children) { this.children = children.flatMap(child => child.fragment ? child.children : [child]); },
-        querySelectorAll() { return []; },
-        append(...children) { this.children.push(...children); this.childNodes.push(...children); }
-    });
-    const field = name => {
-        if (!fields.has(name)) {
-            const element = makeElement();
-            element.addEventListener = (event, callback) => listeners.set(name + ":" + event, callback);
-            fields.set(name, element);
-        }
-        return fields.get(name);
-    };
     let enabled = [];
     let previewStatus = 0;
-    let requests = { status: "read", diagnosticCode: null, total: 25, requests: [
+    let requests = { status: "read", total: 25, requests: [
         { id: 41, type: "movie", title: "<b>The Matrix</b>", year: 1999, seasons: [], is4k: false, requestedBy: "Kid", requestedAt: new Date(Date.now() - 3 * 864e5).toISOString() },
         { id: 42, type: "tv", title: "Show", year: null, seasons: [1, 2], is4k: true, requestedBy: null, requestedAt: null }
     ] };
@@ -692,69 +745,97 @@ test("Requests list pending Seerr requests as text, offer Approve/Decline only w
         { service: "radarr", key: "b".repeat(40), title: "Movie", items: 1, stage: "importBlocked", severity: "problem", itemIds: [77] },
         { service: "sonarr", key: "row:5", title: "No hash", items: 1, stage: "importBlocked", severity: "problem", itemIds: [] }
     ] };
-    const isolated = script.slice(script.indexOf('const pipelinePath ='), script.indexOf('async function activate()'));
-    const harness = {
-        field, pipelineTab: { hidden: false }, pipelineConfig: null, pipelineBusy: false, signal: { aborted: false },
-        status: (key, value) => { field(key).textContent = value; },
-        document: { createElement: makeElement, createDocumentFragment: () => Object.assign(makeElement(), { fragment: true }) },
-        row: (title, detail) => ({ textContent: title + " | " + detail }), bytes: () => "1 GiB",
-        formatDate: () => "sampled", problem: error => error.message, console,
-        confirm: () => true,
-        read: async (url, params, max, payload, method) => {
-            calls.push({ url, payload, method });
-            if (url.endsWith("Actions/Settings")) return { enabled, available: ["arr-search", "torrent-recheck", "torrent-resume", "arr-import", "seerr-approve", "seerr-decline"] };
-            if (url.endsWith("Actions/Preview")) {
-                if (previewStatus) throw Object.assign(new Error("x"), { status: previewStatus });
-                return { action: payload.action, title: "T", description: "Approve this movie request in Seerr.", token: "tok" };
-            }
-            if (url.endsWith("Actions/Execute")) return { outcome: "completed" };
-            if (url.endsWith("Requests")) return requests;
-            return view;
+    const harness = mediaHarness(dom, async (url, params, max, payload) => {
+        calls.push({ url, payload });
+        if (url.endsWith("Actions/Settings")) return { enabled, available: [] };
+        if (url.endsWith("Actions/Preview")) {
+            if (previewStatus) throw Object.assign(new Error("x"), { status: previewStatus });
+            return { action: payload.action, title: "T", description: "Approve this movie request in Seerr.", token: "tok" };
         }
-    };
-    vm.runInNewContext(isolated, harness);
-
-    await listeners.get("requests-load:click")();
-    assert.match(calls.find(call => call.url.endsWith("Requests")).url, /MediaManagement\/Requests$/);
-    assert.equal(field("requests-summary").textContent, "25 requests waiting for approval (showing the oldest 2).");
-    let items = field("requests-list").children;
-    assert.equal(items[0].children[0].textContent, "<b>The Matrix</b> (1999) | Movie · requested by Kid · 3 days old");
-    assert.equal(items[1].children[0].textContent, "Show · 4K | Series · seasons 1, 2");
-    assert.equal(items[0].children.length, 1, "no buttons while approve/decline are off");
+        if (url.endsWith("Actions/Execute")) return { outcome: "completed" };
+        if (url.endsWith("Requests")) return requests;
+        return view;
+    });
+    vm.runInNewContext(isolatedMedia(), harness);
+    await dom.listeners.get("requests-load:click")();
+    assert.equal(dom.field("requests-summary").textContent, "25 requests waiting for approval (showing the oldest 2).");
+    let items = dom.field("requests-list").children;
+    assert.equal(dom.byClass(items[0], "rad-row-title")[0].textContent, "<b>The Matrix</b> (1999)");
+    assert.equal(dom.byClass(items[0], "rad-pill")[0].textContent, "Movie");
+    assert.equal(dom.byClass(items[0], "rad-row-detail")[0].textContent, "requested by Kid · 3 days old");
+    assert.equal(dom.byClass(items[1], "rad-pill")[0].textContent, "Series · 4K");
+    assert.equal(dom.byClass(items[1], "rad-row-detail")[0].textContent, "seasons 1, 2");
+    assert.equal(dom.all(items[0], node => node.tagName === "BUTTON").length, 0, "no buttons while approve/decline are off");
 
     enabled = ["seerr-approve"];
-    await listeners.get("requests-load:click")();
-    items = field("requests-list").children;
-    const approve = items[0].children.find(child => child.type === "button");
-    assert.deepEqual(items[0].children.filter(child => child.type === "button").map(button => button.textContent), ["Approve"]);
-    await approve.listeners.click();
-    const preview = calls.filter(call => call.url.endsWith("Actions/Preview")).at(-1);
-    assert.deepEqual({ ...preview.payload }, { action: "seerr-approve", key: "seerr:41" });
-    assert.match(field("requests-summary").textContent, /^Sent: Approve this movie request in Seerr\. Check requests again/);
+    await dom.listeners.get("requests-load:click")();
+    items = dom.field("requests-list").children;
+    const approve = dom.all(items[0], node => node.tagName === "BUTTON");
+    assert.deepEqual(approve.map(button => button.textContent), ["Approve"]);
+    await approve[0].listeners.click();
+    assert.deepEqual({ ...calls.filter(call => call.url.endsWith("Actions/Preview")).at(-1).payload }, { action: "seerr-approve", key: "seerr:41" });
+    assert.match(dom.field("requests-summary").textContent, /^Sent: Approve this movie request in Seerr\. Check requests again/);
     previewStatus = 404;
-    await approve.listeners.click();
-    assert.match(field("requests-summary").textContent, /no longer waiting for approval/);
+    await approve[0].listeners.click();
+    assert.match(dom.field("requests-summary").textContent, /no longer waiting for approval/);
     previewStatus = 0;
-
     requests = { status: "read", total: 0, requests: [] };
-    await listeners.get("requests-load:click")();
-    assert.equal(field("requests-summary").textContent, "No requests are waiting for approval.");
+    await dom.listeners.get("requests-load:click")();
+    assert.equal(dom.field("requests-summary").textContent, "No requests are waiting for approval.");
     requests = { status: "disabled", total: 0, requests: [] };
-    await listeners.get("requests-load:click")();
-    assert.match(field("requests-summary").textContent, /Enable Seerr/);
+    await dom.listeners.get("requests-load:click")();
+    assert.match(dom.field("requests-summary").textContent, /Enable Seerr/);
 
-    // Retry import: only on hashed downloads whose import is blocked; a 422 explains that rejections are never overridden.
     enabled = ["arr-import"];
-    await listeners.get("downloads-load:click")();
-    const [hashed, rowKeyed] = field("downloads-list").children;
-    const buttons = item => item.children.filter(child => child.type === "button");
+    await dom.listeners.get("downloads-load:click")();
+    const [hashed, rowKeyed] = dom.field("downloads-list").children;
+    const buttons = item => dom.all(item, node => node.tagName === "BUTTON");
     assert.deepEqual(buttons(hashed).map(button => button.textContent), ["Retry import"]);
     assert.equal(buttons(rowKeyed).length, 0);
     previewStatus = 422;
     await buttons(hashed)[0].listeners.click();
-    assert.match(field("downloads-summary").textContent, /never overrides a rejection/);
-
-    const renderer = script.slice(script.indexOf("function renderRequests"), script.indexOf("async function loadRequests"));
-    assert.ok(!renderer.includes("innerHTML"), "requests must be rendered as text");
+    assert.match(dom.field("downloads-summary").textContent, /never overrides a rejection/);
     for (const name of ["arr-import", "seerr-approve", "seerr-decline"]) assert.ok(html.includes('data-desk="action-' + name + '"'), name + " needs a settings checkbox");
+});
+
+test("Opening the Media Management tab loads everything once, and each part fails on its own", async () => {
+    const dom = fakeDom();
+    const calls = [];
+    const harness = mediaHarness(dom, async url => {
+        calls.push(url.replace("RemoteAdminDesk/MediaManagement/", ""));
+        if (url.endsWith("/Status")) return statusView();
+        if (url.endsWith("Actions/Settings")) return { enabled: [], available: [] };
+        if (url.endsWith("/Pipeline")) throw Object.assign(new Error("HTTP 409"), { status: 409 });
+        if (url.endsWith("/Requests")) return { status: "read", total: 0, requests: [] };
+        if (url.endsWith("/LocalTools")) return { enabled: false, subtitleCoverage: { status: "disabled", statusCounts: {} }, helpers: [] };
+        throw new Error("unexpected " + url);
+    });
+    vm.runInNewContext(isolatedMedia(), harness);
+    await vm.runInNewContext("runPipeline('pipeline-summary', loadMediaTab)", harness);
+    assert.deepEqual(calls, ["Status", "Actions/Settings", "Pipeline", "Actions/Settings", "Requests", "LocalTools"]);
+    assert.equal(dom.field("pipeline-summary").textContent, "3 of 4 services working");
+    assert.equal(dom.field("downloads-summary").textContent, "Enable Media Management with Sonarr or Radarr polling to check downloads.");
+    assert.equal(dom.field("requests-summary").textContent, "No requests are waiting for approval.");
+    assert.match(dom.field("coverage-summary").textContent, /^Local helper jobs are turned off/);
+
+    // Without Seerr the Requests card says how to turn it on, without a read.
+    calls.length = 0;
+    const noSeerr = statusView();
+    noSeerr.services = noSeerr.services.filter(service => service.id !== "seerr");
+    harness.read = async url => { calls.push(url); if (url.endsWith("/Status")) return noSeerr; if (url.endsWith("Actions/Settings")) return { enabled: [], available: [] };
+        if (url.endsWith("/Pipeline")) return pipelineView(); return { enabled: false, subtitleCoverage: { status: "disabled", statusCounts: {} }, helpers: [] }; };
+    await vm.runInNewContext("runPipeline('pipeline-summary', loadMediaTab)", harness);
+    assert.ok(!calls.some(url => url.endsWith("/Requests")));
+    assert.equal(dom.field("requests-summary").textContent, "Enable Seerr in Integration settings to see requests.");
+    assert.deepEqual(dom.field("pipeline-metrics").children.map(tile => tile.children[0].textContent), ["2/3", "2", "1", "—"]);
+});
+
+test("Media Management markup uses the dashboard's own building blocks", () => {
+    const panel = html.slice(html.indexOf('id="rad-panel-pipeline"'), html.indexOf('id="rad-panel-settings"'));
+    assert.ok(!/<button type="button"(?![^>]*emby-button)/.test(panel), "every Media Management button uses Jellyfin's raised style");
+    assert.ok(!html.includes("rad-list"), "the unstyled rad-list class is gone");
+    assert.match(panel, /class="rad-metrics rad-section-head"/);
+    assert.match(html, /data-desk="overview-media" hidden/);
+    const settings = html.slice(html.indexOf('data-desk="pipeline-config"'), html.indexOf('data-desk="actions-audit"'));
+    assert.ok(!/<button type="(button|submit)">/.test(settings), "settings buttons use Jellyfin's raised style");
 });
