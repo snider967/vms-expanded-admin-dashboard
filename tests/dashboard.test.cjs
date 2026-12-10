@@ -424,6 +424,7 @@ test("Downloads lists problem downloads first, hides healthy ones until asked, a
         downloads: [
             { service: "sonarr", key: "a".repeat(40), title: "<img src=x onerror=alert(1)> Show S01", items: 12, stage: "missingFiles",
                 severity: "problem", added: "2026-10-08T16:00:00Z", size: 20 * gib, detail: "qBittorrent is reporting missing files",
+                episodes: "S01E01–E12 · absolute <b>1–12</b>",
                 torrent: { state: "missingFiles", progress: 0.5, downloadBytesPerSecond: 0, seeds: 0 } },
             { service: "radarr", key: "b".repeat(40), title: "Movie 2026", items: 1, stage: "stalled", severity: "attention",
                 added: "2026-12-09T10:00:00Z", detail: "The download is stalled with no connections",
@@ -458,6 +459,12 @@ test("Downloads lists problem downloads first, hides healthy ones until asked, a
     const first = items[0].children[0].textContent;
     assert.match(first, /^Problem · <img src=x onerror=alert\(1\)> Show S01 \| Sonarr · Files missing in qBittorrent · 12 queue items · 62 days old · 20\.0 GiB · qBittorrent Missing Files 50%/);
     assert.match(items[1].children[0].textContent, /Needs attention · Movie 2026 .*6 h old.*at 3\.0 MiB\/s, 2 seeds/);
+    // Episode ranges: a collapsible list for Sonarr downloads only, rendered as text.
+    const episodes = items[0].children[1];
+    assert.equal(episodes.className, "rad-episodes");
+    assert.equal(episodes.children[0].textContent, "Episodes (12 queue items)");
+    assert.equal(episodes.children[1].textContent, "S01E01–E12 · absolute <b>1–12</b>");
+    assert.ok(!items[1].children.some(child => child.className === "rad-episodes"), "no episode list without episode data");
     const summary = field("downloads-summary").textContent;
     assert.match(summary, /^3 downloads · 1 with problems · 1 needing attention/);
     assert.match(summary, /Radarr unavailable \(Check the saved credentials\.\)/);

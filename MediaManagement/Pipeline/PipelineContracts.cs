@@ -15,8 +15,10 @@ internal sealed record TorrentDetail(string State, double Progress, long Downloa
 // shareable snapshots or observations.
 internal sealed record PipelineDownload(
     string Service, string Key, string Title, int Items, PipelineStage Stage, PipelineSeverity Severity,
-    DateTimeOffset? Added, long? Size, long? SizeLeft, string? Detail, TorrentDetail? Torrent, int[]? ItemIds = null)
+    DateTimeOffset? Added, long? Size, long? SizeLeft, string? Detail, TorrentDetail? Torrent, int[]? ItemIds = null,
+    string? Episodes = null)
 {
+    // Episodes: Sonarr only, compact season/episode ranges such as "S01E01–E05, S02E03" (see EpisodeRanges).
     // Sonarr episode IDs or Radarr movie IDs covered by this download (at most 500), used by guarded actions.
     internal const int MaximumItemIds = 500;
 }

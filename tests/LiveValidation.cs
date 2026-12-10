@@ -73,7 +73,9 @@ internal static class LiveValidation
                 Severity = result.Downloads.GroupBy(d => d.Severity).ToDictionary(g => g.Key.ToString(), g => g.Count()),
                 OldestProblemDays = result.Downloads.Where(d => d.Severity == PipelineSeverity.Problem && d.Added is not null)
                     .Select(d => Math.Round((now - d.Added!.Value).TotalDays, 1)).DefaultIfEmpty().Max(),
-                LargestDownloadItems = result.Downloads.Select(d => d.Items).DefaultIfEmpty().Max()
+                LargestDownloadItems = result.Downloads.Select(d => d.Items).DefaultIfEmpty().Max(),
+                WithEpisodeRanges = result.Downloads.Count(d => d.Episodes is not null),
+                LongestEpisodeText = result.Downloads.Select(d => d.Episodes?.Length ?? 0).DefaultIfEmpty().Max()
             };
             await writer.WriteLineAsync(JsonSerializer.Serialize(summary, Output));
         }
@@ -82,6 +84,9 @@ internal static class LiveValidation
         var preview = new
         {
             Alerts = PipelineAlerts.Conditions(null, view, now).Select(notice => notice.Text),
+            // With the first-enable baseline (Q6): what the first scan after turning alerts on would send.
+            FirstScanAfterEnabling = PipelineAlerts.Assess(null, new MediaPolling.PollingView(true, true, true, []), view, now)
+                is var first ? new { Alerts = first.Conditions.Select(notice => notice.Text), KnownDownloads = first.Next.BaselineKeys.Length } : null,
             Digest = PipelineAlerts.DigestLines(new MediaPolling.PollingView(true, true, true, []), view, now)
         };
         await writer.WriteLineAsync(JsonSerializer.Serialize(preview, Output));

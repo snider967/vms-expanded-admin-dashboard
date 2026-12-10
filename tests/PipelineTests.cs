@@ -49,6 +49,17 @@ internal static class PipelineTests
             Check(Classify(row, Now) == (stage, severity), $"Classification of {row.Status}/{row.TrackedStatus}/{row.TrackedState}/{row.ErrorMessage} is wrong.");
         Check(Hash(HashA) == HashA.ToLowerInvariant() && Hash(HashC) == HashC && Hash("SABnzbd_nzo_123") is null && Hash(new string('g', 40)) is null,
             "Only v1/v2 hex info-hashes may correlate.");
+        static QueueRow Ep(int? season, int? episode, int? absolute = null) =>
+            new("k", "t", "queued", "ok", "downloading", null, null, null, null, null, 1, season, episode, absolute);
+        Check(EpisodeRanges([Ep(0, 1), Ep(1, 1), Ep(1, 2), Ep(1, 3), Ep(3, 10)]) == "S00E01, S01E01–E03, S03E10"
+            && EpisodeRanges([Ep(1, 1, 1089), Ep(1, 2, null)]) == "S01E01–E02"
+            && EpisodeRanges([Ep(1, 1), Ep(1, 1)]) == "S01E01" && EpisodeRanges([Ep(null, 3), Ep(1, null)]) is null,
+            "Episode range formatting is wrong.");
+        var many = EpisodeRanges(Enumerable.Range(1, 200).Select(index => Ep(index, 1)).ToArray())!;
+        Check(many.Length < ArrQueuePipeline.EpisodeTextLimit + 20 && many.EndsWith(" more)", StringComparison.Ordinal) && many.StartsWith("S01E01, S02E01"),
+            "Long episode lists must be bounded: " + many);
+        Check(QueueRow.Parse(System.Text.Json.JsonDocument.Parse("""{"id":1,"episode":{"seasonNumber":-1,"episodeNumber":-2,"absoluteEpisodeNumber":"7"}}""").RootElement)
+            is { Season: null, Episode: null, Absolute: null }, "Invalid episode numbers must be ignored.");
         Check(Clean("a\u0000b\nc") == "abc" && Clean("   ") is null && Clean(new string('x', 400))!.Length == 301, "Text cleanup is wrong.");
     }
 
@@ -59,13 +70,18 @@ internal static class PipelineTests
         var sonarr = new IntegrationConnection(new("https://sonarr.example/base/"), Authentication.ApiKey, null, "queue-key");
         var result = await reader.Read(IntegrationId.Sonarr, sonarr, Now, CancellationToken.None);
         Check(result.Source is { Service: "sonarr", Status: "read", Rows: 600, TotalRecords: 600, Truncated: false }
-            && handler.Pages.SequenceEqual([1, 2, 3]) && handler.Queries.All(query => query.Contains("pageSize=250") && query.Contains("includeUnknownSeriesItems=true")),
+            && handler.Pages.SequenceEqual([1, 2, 3]) && handler.Queries.All(query => query.Contains("pageSize=250")
+                && query.Contains("includeUnknownSeriesItems=true") && query.Contains("includeEpisode=true")),
             "Queue paging must read every page once with the service's query.");
         var pack = result.Downloads.Single(download => download.Key == HashA.ToLowerInvariant());
         Check(pack is { Items: 3, Stage: PipelineStage.MissingFiles, Severity: PipelineSeverity.Problem, Size: 3000, SizeLeft: 1500 }
             && pack.Title == "Season pack" && pack.Added == Now.AddDays(-60) && pack.Detail == "qBittorrent is reporting missing files",
             "A multi-row download must keep its worst stage, earliest row, largest size and the cleaned title.");
+        Check(pack.Episodes == "S01E01–E02, S01E04 · absolute 1–2, 4" && !System.Text.Json.JsonSerializer.Serialize(pack).Contains("Private episode title"),
+            "Episode ranges are wrong or leak episode titles: " + pack.Episodes);
         var import = result.Downloads.Single(download => download.Key == HashB);
+        Check(import.Episodes == "S02E05", "A row without absolute numbering shows season/episode only: " + import.Episodes);
+        Check(result.Downloads.Single(download => download.Key == "row:7").Episodes is null, "Rows without episode data have no episode text.");
         Check(import is { Stage: PipelineStage.ImportBlocked, Detail: "Single episode file contains all episodes" },
             "Import warnings must use the first status message as detail.");
         Check(result.Downloads.Any(download => download.Key == "row:7" && download.Stage == PipelineStage.Pending)
@@ -79,7 +95,7 @@ internal static class PipelineTests
         var truncated = await reader.Read(IntegrationId.Radarr, new(new("https://radarr.example/"), Authentication.ApiKey, null, "queue-key"),
             Now, CancellationToken.None);
         Check(truncated.Source is { Service: "radarr", Rows: 2000, TotalRecords: 2500, Truncated: true } && handler.Pages.Count == MaximumPages
-            && handler.Queries.Last().Contains("includeUnknownMovieItems=true"), "Large queues must stop at the page limit and say so.");
+            && handler.Queries.Last().Contains("includeUnknownMovieItems=true") && !handler.Queries.Last().Contains("includeEpisode"), "Large queues must stop at the page limit and say so.");
 
         handler.Radarr = false;
         handler.FailPage = 2;
@@ -226,10 +242,10 @@ internal static class PipelineTests
             if (Radarr || Total <= 3) return Small(index);
             return index switch
             {
-                0 => $$"""{"id":0,"downloadId":"{{HashA}}","title":"Season\u0007 pack","status":"warning","trackedDownloadStatus":"ok","trackedDownloadState":"downloading","errorMessage":"qBittorrent is reporting missing files","added":"{{Now.AddDays(-60):O}}","size":3000,"sizeleft":1500}""",
-                1 => $$"""{"id":1,"downloadId":"{{HashA.ToLowerInvariant()}}","title":"Season pack","status":"queued","trackedDownloadStatus":"ok","trackedDownloadState":"downloading","added":"{{Now.AddDays(-59):O}}","size":3000,"sizeleft":1500}""",
-                2 => $$"""{"id":2,"downloadId":"{{HashA}}","title":"Season pack","status":"queued","trackedDownloadStatus":"ok","trackedDownloadState":"downloading","added":"{{Now.AddDays(-58):O}}","size":3000,"sizeleft":1000}""",
-                3 => $$"""{"id":3,"downloadId":"{{HashB}}","title":"Import","status":"completed","trackedDownloadStatus":"warning","trackedDownloadState":"importPending","statusMessages":[{"title":"file.mkv","messages":["Single episode file contains all episodes"]}]}""",
+                0 => $$"""{"id":0,"downloadId":"{{HashA}}","title":"Season\u0007 pack","status":"warning","trackedDownloadStatus":"ok","trackedDownloadState":"downloading","errorMessage":"qBittorrent is reporting missing files","added":"{{Now.AddDays(-60):O}}","size":3000,"sizeleft":1500,"episode":{"seasonNumber":1,"episodeNumber":4,"absoluteEpisodeNumber":4,"title":"Private episode title","overview":"x"} }""",
+                1 => $$"""{"id":1,"downloadId":"{{HashA.ToLowerInvariant()}}","title":"Season pack","status":"queued","trackedDownloadStatus":"ok","trackedDownloadState":"downloading","added":"{{Now.AddDays(-59):O}}","size":3000,"sizeleft":1500,"episode":{"seasonNumber":1,"episodeNumber":1,"absoluteEpisodeNumber":1} }""",
+                2 => $$"""{"id":2,"downloadId":"{{HashA}}","title":"Season pack","status":"queued","trackedDownloadStatus":"ok","trackedDownloadState":"downloading","added":"{{Now.AddDays(-58):O}}","size":3000,"sizeleft":1000,"episode":{"seasonNumber":1,"episodeNumber":2,"absoluteEpisodeNumber":2} }""",
+                3 => $$"""{"id":3,"downloadId":"{{HashB}}","title":"Import","status":"completed","trackedDownloadStatus":"warning","trackedDownloadState":"importPending","statusMessages":[{"title":"file.mkv","messages":["Single episode file contains all episodes"]}],"episode":{"seasonNumber":2,"episodeNumber":5} }""",
                 4 => """{"id":7,"downloadId":"SABnzbd_nzo_1","title":"Delayed","status":"delay","trackedDownloadStatus":null,"trackedDownloadState":null}""",
                 5 => """{"id":8,"status":"queued","trackedDownloadStatus":"ok","trackedDownloadState":"downloading"}""",
                 _ => $$"""{"id":{{index + 10}},"downloadId":"{{index.ToString("x40")}}","title":"Item {{index}}","status":"queued","trackedDownloadStatus":"ok","trackedDownloadState":"downloading"}"""

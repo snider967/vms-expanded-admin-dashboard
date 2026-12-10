@@ -84,6 +84,8 @@
         #remoteAdminDesk .rad-row-title, #remoteAdminDesk .rad-row-detail { display: block; }
         #remoteAdminDesk .rad-row-title { font-weight: 600; }
         #remoteAdminDesk .rad-row-detail { margin-top: .22rem; font-size: .88em; opacity: .78; }
+        #remoteAdminDesk .rad-episodes { margin-top: .3rem; font-size: .9em; }
+        #remoteAdminDesk .rad-episodes summary { cursor: pointer; opacity: .85; }
         #remoteAdminDesk .rad-transcode summary { padding-block: .3rem; }
         #remoteAdminDesk .rad-transcode summary .rad-row-detail { margin-inline-start: .95rem; }
         #remoteAdminDesk .rad-transcode-body { margin: .35rem 0 .2rem .95rem; }
@@ -1986,6 +1988,19 @@ const DeskAnalysis = (() => {
             return hours < 48 ? Math.round(hours) + " h old" : Math.round(hours / 24) + " days old";
         }
 
+        // Sonarr downloads: which episodes the queue items cover (compact ranges from the server).
+        function episodeList(download) {
+            const details = document.createElement("details");
+            details.className = "rad-episodes";
+            const summary = document.createElement("summary");
+            summary.textContent = download.items > 1 ? "Episodes (" + download.items + " queue items)" : "Episode";
+            const text = document.createElement("span");
+            text.className = "rad-row-detail";
+            text.textContent = download.episodes;
+            details.append(summary, text);
+            return details;
+        }
+
         function renderDownloads(view) {
             if (!view) return;
             pipelineDownloads = view;
@@ -2017,6 +2032,7 @@ const DeskAnalysis = (() => {
                         + (Number.isFinite(torrent.seeds) ? ", " + torrent.seeds + " seeds" : "") : null,
                     download.detail
                 ].filter(Boolean).join(" · ")));
+                if (download.episodes) item.append(episodeList(download));
                 item.append(...actionControls(download));
                 items.append(item);
             }
