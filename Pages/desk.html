@@ -84,6 +84,7 @@
         #remoteAdminDesk .rad-row-title, #remoteAdminDesk .rad-row-detail { display: block; }
         #remoteAdminDesk .rad-row-title { font-weight: 600; }
         #remoteAdminDesk .rad-row-detail { margin-top: .22rem; font-size: .88em; opacity: .78; }
+        #remoteAdminDesk .rad-row-title, #remoteAdminDesk .rad-row-detail { overflow-wrap: anywhere; }
         #remoteAdminDesk .rad-episodes { margin-top: .3rem; font-size: .9em; }
         #remoteAdminDesk .rad-episodes summary { cursor: pointer; opacity: .85; }
         #remoteAdminDesk .rad-transcode summary { padding-block: .3rem; }
@@ -287,7 +288,7 @@
                         <button is="emby-button" type="button" class="raised" data-desk="test-media">Send media test</button>
                         <p class="rad-muted" data-desk="media-test-status" role="status"></p>
                     </div>
-                    <p class="rad-muted">Set the diagnostics webhook in Settings. Add a daily trigger for VMS daily health digest in Jellyfin Scheduled Tasks to opt in.</p>
+                    <p class="rad-muted">Diagnostic alerts, Media Management alerts and the daily digest use the diagnostics webhook from Settings. The digest also needs a daily trigger for VMS daily health digest in Jellyfin Scheduled Tasks.</p>
                 </section>
                 <section class="rad-card">
                     <div class="rad-top"><h2>Health incidents</h2><button type="button" class="emby-button raised" data-desk="read-incidents">View incident history</button></div>
@@ -893,6 +894,17 @@ const DeskAnalysis = (() => {
                 items.append(item);
             }
             list.replaceChildren(items);
+        }
+
+        // The collapsed card must show why a service is not working without opening it.
+        function serviceHeadline(service) {
+            const latest = service.latest;
+            if (!latest) return pipelineLabel(service.state);
+            const paused = !service.nextPollAt ? " · checks paused" : "";
+            if (latest.access === "authenticationFailed") return "Credentials rejected" + paused + " · re-enter the key in settings";
+            if (latest.access === "authorizationFailed") return "Access denied" + paused + " · check the account's permissions";
+            return [pipelineLabel(latest.connectivity), pipelineLabel(latest.compatibility),
+                service.stale ? "Last usable data is stale" : null].filter(Boolean).join(" · ");
         }
 
         function row(title, detail) {
@@ -1931,9 +1943,7 @@ const DeskAnalysis = (() => {
                 card.dataset.service = service.id;
                 card.open = open.has(service.id);
                 const heading = document.createElement("summary");
-                heading.append(row(serviceNames[service.id] || service.id,
-                    [latest ? pipelineLabel(latest.connectivity) : pipelineLabel(service.state),
-                        latest ? pipelineLabel(latest.compatibility) : null, service.stale ? "Last usable data is stale" : null].filter(Boolean).join(" · ")));
+                heading.append(row(serviceNames[service.id] || service.id, serviceHeadline(service)));
                 card.append(heading);
                 const versions = document.createElement("p");
                 versions.textContent = latest ? [
@@ -2342,8 +2352,13 @@ const DeskAnalysis = (() => {
                     username: username || null, credential: credential || null, clearCredential,
                     pollSeconds: Number(field("pipeline-interval").value), timeoutSeconds: Number(field("pipeline-timeout").value)
                 };
-                renderPipelineSettings(await read(pipelinePath + "Settings/" + encodeURIComponent(id), undefined, 24 * 1024, payload), id);
-                status("pipeline-config-status", "Service configuration saved.");
+                const saved = await read(pipelinePath + "Settings/" + encodeURIComponent(id), undefined, 24 * 1024, payload);
+                renderPipelineSettings(saved, id);
+                const service = saved.integrations.find(entry => entry.id === id);
+                const name = service?.name || id;
+                status("pipeline-config-status", service?.enabled ? name + " saved. Polling is on; the first check runs now."
+                    : service?.credentialConfigured ? name + " saved, but polling is off. Tick \u201cEnable polling for this service\u201d and save to start checks."
+                    : name + " saved. Add its credentials and enable polling to start checks.");
             });
         });
         field("pipeline-test-saved").addEventListener("click", () => runPipeline("pipeline-config-status", async () => {

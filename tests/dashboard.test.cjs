@@ -386,7 +386,35 @@ test("Media Management UI uses the saved cache and clears secret inputs after lo
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(calls.at(-1).payload.credential, "synthetic-replacement");
     assert.equal(field("pipeline-secret").value, "");
-    assert.match(field("pipeline-config-status").textContent, /saved/);
+    assert.equal(field("pipeline-config-status").textContent, "Sonarr saved. Polling is on; the first check runs now.");
+
+    // 0.8.0.1: saving a key with polling left off says so (Vivian's first setup missed the checkbox).
+    data.integrations[0].enabled = false;
+    listeners.get("pipeline-service-form:submit")({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(field("pipeline-config-status").textContent, /^Sonarr saved, but polling is off\. Tick .Enable polling for this service. and save to start checks\.$/);
+    data.integrations[0].credentialConfigured = false;
+    listeners.get("pipeline-service-form:submit")({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(field("pipeline-config-status").textContent, "Sonarr saved. Add its credentials and enable polling to start checks.");
+});
+
+test("Collapsed service cards say when credentials are rejected, and long titles wrap", () => {
+    const isolated = script.slice(script.indexOf("function serviceHeadline"), script.indexOf("function row(title, detail)"));
+    const context = { pipelineLabel: value => ({ reachable: "Reachable", tested: "Tested version", unknown: "Unknown" })[value] || value };
+    vm.runInNewContext(isolated, context);
+    const headline = context.serviceHeadline;
+    assert.equal(headline({ state: "observed", latest: { connectivity: "reachable", compatibility: "tested", access: "authenticated" }, nextPollAt: "x" }),
+        "Reachable · Tested version");
+    assert.equal(headline({ state: "observed", latest: { connectivity: "reachable", compatibility: "unknown", access: "authenticationFailed" }, nextPollAt: null }),
+        "Credentials rejected · checks paused · re-enter the key in settings");
+    assert.equal(headline({ state: "observed", latest: { connectivity: "reachable", compatibility: "unknown", access: "authorizationFailed" }, nextPollAt: "x" }),
+        "Access denied · check the account's permissions");
+    assert.equal(headline({ state: "waiting", latest: null }), "waiting");
+    assert.equal(headline({ state: "observed", stale: true, latest: { connectivity: "reachable", compatibility: "tested", access: "authenticated" }, nextPollAt: "x" }),
+        "Reachable · Tested version · Last usable data is stale");
+    assert.match(html, /\.rad-row-title, #remoteAdminDesk \.rad-row-detail \{ overflow-wrap: anywhere; \}/, "release names without spaces must wrap on phones");
+    assert.ok(!html.includes("Set the diagnostics webhook in Settings."), "the webhook hint must not read like a missing setting");
 });
 
 test("Media Management labels live-validated versions and new queue and indexer diagnostics", () => {

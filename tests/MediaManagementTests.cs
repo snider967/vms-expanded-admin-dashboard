@@ -77,6 +77,7 @@ internal static class MediaManagementTests
             "A refresh ran before a configured feature was loaded.");
         Check(await controller.SetMediaManagementIntegration("invalid", new(), CancellationToken.None) is BadRequestObjectResult,
             "An invalid service did not return a sanitized validation error.");
+        Trimming(paths);
         FeatureSwitches(paths);
         Console.WriteLine("Media Management default-off gates, independent settings, credential persistence, route guards and feature switches (alerts, local helper jobs) passed.");
     }
@@ -103,6 +104,21 @@ internal static class MediaManagementTests
         try { operation(); }
         catch (InvalidMediaSettingsException) { return; }
         throw new InvalidOperationException("Invalid Media Management input was accepted.");
+    }
+
+    // 0.8.0.1: pasted API keys and usernames lose outer whitespace; passwords are kept as typed.
+    private static void Trimming(IApplicationPaths paths)
+    {
+        var store = new MediaManagementSettings(paths.DataPath);
+        store.SetEnabled(true);
+        store.SetIntegration("bazarr", true, "http://127.0.0.1:6767/", "apiKey", null, "  fixture-bazarr-key\r\n", false, 300, 10);
+        Check(store.GetEnabledConnection(IntegrationId.Bazarr)?.Credential == "fixture-bazarr-key", "A pasted API key must be trimmed.");
+        store.SetIntegration("qbittorrent", true, "http://[::1]:8080/qbt", "session", " fixture-user ", " pass with spaces ", false, 120, 8);
+        var qbt = store.GetEnabledConnection(IntegrationId.QBittorrent);
+        Check(qbt?.Username == "fixture-user" && qbt.Credential == " pass with spaces ", "Usernames are trimmed; passwords are kept exactly.");
+        Invalid(() => store.SetIntegration("bazarr", true, "http://127.0.0.1:6767/", "apiKey", null, "   ", false, 300, 10));
+        Check(store.GetEnabledConnection(IntegrationId.Bazarr)?.Credential == "fixture-bazarr-key", "A blank (spaces-only) key must be refused, keeping the saved one.");
+        store.SetIntegration("bazarr", false, null, "apiKey", null, null, true, 300, 10);
     }
 
     // Media alerts and local helper jobs can be switched off independently of the services (Vivian, release 0.8).

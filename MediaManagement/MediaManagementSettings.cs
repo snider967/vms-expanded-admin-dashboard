@@ -49,6 +49,10 @@ internal sealed class MediaManagementSettings(string dataPath)
             string.Equals(mode.ToString(), authentication, StringComparison.OrdinalIgnoreCase), (Authentication)(-1));
         if (!definition.AuthenticationModes.Contains(scheme))
             throw new InvalidMediaSettingsException("Unsupported authentication mode.");
+        // Pasted keys often carry a trailing space or line break. API keys, tokens and usernames never have
+        // meaningful outer whitespace; passwords (Basic/Session) might, so they are kept exactly as typed.
+        username = Trimmed(username);
+        if (scheme is Authentication.ApiKey or Authentication.Bearer) credential = Trimmed(credential);
         if (pollSeconds is < 60 or > 86400 || timeoutSeconds is < 1 or > 30)
             throw new InvalidMediaSettingsException("Polling interval or timeout is outside the supported range.");
         if (clearCredential && credential is not null || !ValidSecret(username, 256) || !ValidSecret(credential, 2048))
@@ -159,6 +163,8 @@ internal sealed class MediaManagementSettings(string dataPath)
                 entry?.PollSeconds ?? 300, entry?.TimeoutSeconds ?? 10,
                 definition.AuthenticationModes.Select(mode => mode.ToString()).ToArray(), definition.Capabilities.ToArray());
         }).ToArray(), current.LocalTools, current.MediaAlerts);
+
+    private static string? Trimmed(string? value) => value?.Trim() is { Length: > 0 } trimmed ? trimmed : value is null ? null : "";
 
     private static bool ValidSecret(string? value, int maximum) =>
         value is null || (value.Length > 0 && value.Length <= maximum && !value.Any(char.IsControl));
