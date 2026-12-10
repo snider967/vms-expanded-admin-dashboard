@@ -1,13 +1,17 @@
+using System.Globalization;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Pipeline;
 
 namespace Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Actions;
 
-// The first write capability. Each action is off until an administrator enables it, works only on a
-// download currently listed in the pipeline, needs a preview whose single-use token expires after two
-// minutes, runs one at a time, and is recorded in a private audit log. None deletes or removes anything.
-internal enum GuardedAction { ArrSearch, TorrentRecheck, TorrentResume }
+// Write capabilities. Each action is off until an administrator enables it, works only on a download
+// currently listed in the pipeline (or a Seerr request that is still pending), needs a preview whose
+// single-use token expires after two minutes, runs one at a time, and is recorded in a private audit log.
+// None deletes or removes anything.
+internal enum GuardedAction { ArrSearch, TorrentRecheck, TorrentResume, ArrImport, SeerrApprove, SeerrDecline }
 
 internal enum ActionOutcome { Completed, Disabled, NotFound, NotApplicable, Expired, Busy, Failed }
 
@@ -37,17 +41,24 @@ internal sealed class GuardedActions
     private readonly Dictionary<string, Pending> _pending = new(StringComparer.Ordinal);
     private readonly Queue<DateTimeOffset> _recent = new();
 
+    // Path/Body: the prepared command for actions whose request is built at preview time (import, Seerr).
     private sealed record Pending(GuardedAction Action, IntegrationId Service, string Key, string User, int[] ItemIds,
-        DateTimeOffset ExpiresAt);
+        DateTimeOffset ExpiresAt, int Targets = 1, string? Path = null, string? Body = null);
+
+    internal const int MaximumImportFiles = 100;
+    private const int ManualImportLimit = 4 * 1024 * 1024;
     private sealed record SavedSettings(int Version, string[] Enabled);
     private sealed record SavedAudit(int Version, AuditEntry[] Entries);
 
     internal sealed record SettingsView(string[] Enabled, string[] Available);
 
+    internal SeerrRequests Requests { get; }
+
     internal GuardedActions(string dataPath, PipelineService pipeline, IntegrationHttp http, TimeProvider clock)
     {
         _directory = PrivateMediaFiles.Root(dataPath);
         _connections = new(dataPath);
+        Requests = new(() => _connections.GetEnabledConnection(IntegrationId.Seerr), http);
         _pipeline = pipeline;
         _http = http;
         _clock = clock;
@@ -57,7 +68,11 @@ internal sealed class GuardedActions
     {
         GuardedAction.ArrSearch => "arr-search",
         GuardedAction.TorrentRecheck => "torrent-recheck",
-        _ => "torrent-resume"
+        GuardedAction.TorrentResume => "torrent-resume",
+        GuardedAction.ArrImport => "arr-import",
+        GuardedAction.SeerrApprove => "seerr-approve",
+        GuardedAction.SeerrDecline => "seerr-decline",
+        _ => throw new ArgumentOutOfRangeException(nameof(action))
     };
 
     internal static GuardedAction? Parse(string? name) =>
@@ -82,6 +97,7 @@ internal sealed class GuardedActions
         CancellationToken cancellationToken)
     {
         if (Parse(actionName) is not { } action || !IsEnabled(action)) return (ActionOutcome.Disabled, null);
+        if (action is GuardedAction.SeerrApprove or GuardedAction.SeerrDecline) return await PreviewSeerr(action, key, user, cancellationToken);
         var (outcome, view) = await _pipeline.Read(false, cancellationToken);
         if (outcome == PipelineReadOutcome.Busy && view is null) return (ActionOutcome.Busy, null);
         if (outcome == PipelineReadOutcome.Disabled || view is null) return (ActionOutcome.Disabled, null);
@@ -100,9 +116,27 @@ internal sealed class GuardedActions
                 (IntegrationId.QBittorrent, 1, "Ask qBittorrent to recheck this torrent's data on disk. Downloading pauses while it checks."),
             GuardedAction.TorrentResume when hash is not null && configured.Contains(IntegrationId.QBittorrent) =>
                 (IntegrationId.QBittorrent, 1, "Ask qBittorrent to resume (start) this torrent."),
+            GuardedAction.ArrImport when hash is not null && download.Stage == PipelineStage.ImportBlocked && configured.Contains(service) =>
+                (service, 0, ""),
             _ => null
         };
         if (plan is not { } chosen) return (ActionOutcome.NotApplicable, null);
+        string? path = null, body = null;
+        var targets = chosen.Count;
+        var description = chosen.Description;
+        if (action == GuardedAction.ArrImport)
+        {
+            if (_connections.GetEnabledConnection(service) is not { } arr) return (ActionOutcome.NotApplicable, null);
+            ImportPlan? import;
+            try { import = await PlanImport(service, arr, hash!, cancellationToken); }
+            catch (IntegrationReadException) { return (ActionOutcome.Failed, null); }
+            if (import is null) return (ActionOutcome.NotApplicable, null);
+            (path, body, targets) = ("api/v3/command", import.Body, import.Files);
+            var name = service == IntegrationId.Sonarr ? "Sonarr" : "Radarr";
+            description = $"Ask {name} to import {import.Files} of the {import.Candidates} file(s) it found for this download, "
+                + "only files it accepts without any rejection, by copy or hardlink so the torrent keeps seeding."
+                + (import.Rejected > 0 ? $" {import.Rejected} file(s) {name} rejected are left alone." : "");
+        }
 
         var now = _clock.GetUtcNow();
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
@@ -112,10 +146,107 @@ internal sealed class GuardedActions
                 _pending.Remove(expired);
             if (_pending.Count >= MaximumPending) return (ActionOutcome.Busy, null);
             _pending[token] = new(action, chosen.Target, download.Key, user,
-                action == GuardedAction.ArrSearch ? download.ItemIds! : [], now + TokenLifetime);
+                action == GuardedAction.ArrSearch ? download.ItemIds! : [], now + TokenLifetime, targets, path, body);
         }
         return (ActionOutcome.Completed, new(Name(action), IntegrationRegistry.Resolve(chosen.Target.ToString()).Key, download.Key,
-            download.Title, chosen.Description, chosen.Count, token, now + TokenLifetime));
+            download.Title, description, targets, token, now + TokenLifetime));
+    }
+
+    private async Task<(ActionOutcome Outcome, ActionPreview? Preview)> PreviewSeerr(GuardedAction action, string key, string user,
+        CancellationToken cancellationToken)
+    {
+        if (SeerrRequests.IdFromKey(key) is not { } id) return (ActionOutcome.NotFound, null);
+        PendingRequest? request;
+        try { request = await Requests.ReadPendingRequest(id, cancellationToken); }
+        catch (IntegrationReadException) { return (ActionOutcome.Failed, null); }
+        if (request is null) return (ActionOutcome.NotFound, null);
+        var what = request.Type == "movie" ? "movie" : request.Seasons.Length > 0
+            ? "series (season" + (request.Seasons.Length == 1 ? " " : "s ") + string.Join(", ", request.Seasons) + ")" : "series";
+        var title = request.Title + (request.Year is { } year ? $" ({year.ToString(CultureInfo.InvariantCulture)})" : "") + (request.Is4k ? " [4K]" : "");
+        var description = action == GuardedAction.SeerrApprove
+            ? $"Approve this {what} request in Seerr. Seerr then sends it to {(request.Type == "movie" ? "Radarr" : "Sonarr")}, which may start searching and downloading."
+            : $"Decline this {what} request in Seerr. Seerr may notify the requester. Declining cannot be undone from here.";
+        var now = _clock.GetUtcNow();
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        lock (_gate)
+        {
+            foreach (var expired in _pending.Where(pair => pair.Value.ExpiresAt <= now).Select(pair => pair.Key).ToArray())
+                _pending.Remove(expired);
+            if (_pending.Count >= MaximumPending) return (ActionOutcome.Busy, null);
+            _pending[token] = new(action, IntegrationId.Seerr, SeerrRequests.Key(id), user, [], now + TokenLifetime, 1,
+                "api/v1/request/" + id.ToString(CultureInfo.InvariantCulture) + (action == GuardedAction.SeerrApprove ? "/approve" : "/decline"), "{}");
+        }
+        return (ActionOutcome.Completed, new(Name(action), "seerr", SeerrRequests.Key(id), title, description, 1, token, now + TokenLifetime));
+    }
+
+    internal sealed record ImportPlan(int Candidates, int Files, int Rejected, string Body);
+
+    // Only files the Arr would import itself: no rejections, a path and a complete series/episode or movie
+    // mapping. Rejections are never overridden; mappings are never chosen here. Import mode is copy (Arr uses a
+    // hardlink when enabled), so the download stays in place for seeding.
+    internal async Task<ImportPlan?> PlanImport(IntegrationId service, IntegrationConnection connection, string hash,
+        CancellationToken cancellationToken)
+    {
+        using var document = await _http.ReadJson(connection,
+            "api/v3/manualimport?downloadId=" + hash + "&filterExistingFiles=true", ManualImportLimit, cancellationToken);
+        if (document.RootElement.ValueKind != JsonValueKind.Array) return null;
+        var candidates = document.RootElement.EnumerateArray().ToArray();
+        var files = new JsonArray();
+        var rejected = 0;
+        foreach (var candidate in candidates)
+        {
+            if (candidate.ValueKind != JsonValueKind.Object) continue;
+            var rejections = candidate.TryGetProperty("rejections", out var list) ? list : default;
+            if (rejections.ValueKind != JsonValueKind.Array) continue; // unknown shape: never import
+            if (rejections.GetArrayLength() > 0)
+            {
+                rejected++;
+                continue;
+            }
+            if (files.Count >= MaximumImportFiles) continue;
+            if (ImportFile(service, candidate, hash) is { } file) files.Add(file);
+        }
+        if (files.Count == 0) return null;
+        var command = new JsonObject { ["name"] = "ManualImport", ["files"] = files, ["importMode"] = "copy" };
+        return new(candidates.Length, files.Count, rejected, command.ToJsonString());
+    }
+
+    private static JsonObject? ImportFile(IntegrationId service, JsonElement candidate, string hash)
+    {
+        static int? Id(JsonElement parent, string name) => parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.Object && value.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number
+            && id.TryGetInt32(out var number) && number > 0 ? number : null;
+        if (!candidate.TryGetProperty("path", out var pathElement) || pathElement.GetString() is not { Length: > 1 and <= 4096 } path
+            || !path.StartsWith('/') || !candidate.TryGetProperty("quality", out var quality) || quality.ValueKind != JsonValueKind.Object)
+            return null;
+        var file = new JsonObject
+        {
+            ["path"] = path,
+            ["quality"] = JsonNode.Parse(quality.GetRawText()),
+            ["languages"] = candidate.TryGetProperty("languages", out var languages) && languages.ValueKind == JsonValueKind.Array
+                ? JsonNode.Parse(languages.GetRawText()) : new JsonArray(),
+            ["releaseGroup"] = candidate.TryGetProperty("releaseGroup", out var group) && group.ValueKind == JsonValueKind.String ? group.GetString() : null,
+            ["indexerFlags"] = candidate.TryGetProperty("indexerFlags", out var flags) && flags.ValueKind == JsonValueKind.Number
+                && flags.TryGetInt32(out var flagValue) ? flagValue : 0,
+            ["downloadId"] = hash
+        };
+        if (service == IntegrationId.Sonarr)
+        {
+            var episodes = candidate.TryGetProperty("episodes", out var list) && list.ValueKind == JsonValueKind.Array
+                ? list.EnumerateArray().Select(episode => episode.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number
+                    && id.TryGetInt32(out var number) && number > 0 ? number : (int?)null).ToArray() : [];
+            if (Id(candidate, "series") is not { } series || episodes.Length == 0 || episodes.Any(id => id is null)) return null;
+            file["seriesId"] = series;
+            file["episodeIds"] = new JsonArray(episodes.Select(id => (JsonNode?)JsonValue.Create(id!.Value)).ToArray());
+            if (candidate.TryGetProperty("releaseType", out var releaseType) && releaseType.ValueKind == JsonValueKind.String)
+                file["releaseType"] = releaseType.GetString();
+        }
+        else
+        {
+            if (Id(candidate, "movie") is not { } movie) return null;
+            file["movieId"] = movie;
+        }
+        return file;
     }
 
     internal async Task<(ActionOutcome Outcome, string? DiagnosticCode)> Execute(string token, string user, CancellationToken cancellationToken)
@@ -136,7 +267,7 @@ internal sealed class GuardedActions
         {
             lock (_gate) _recent.Enqueue(now);
             var service = IntegrationRegistry.Resolve(pending.Service.ToString()).Key;
-            var targets = pending.Action == GuardedAction.ArrSearch ? pending.ItemIds.Length : 1;
+            var targets = pending.Action == GuardedAction.ArrSearch ? pending.ItemIds.Length : pending.Targets;
             AuditEntry Entry(string result, string? code) => new(now, user, Name(pending.Action), service, pending.Key, targets, result, code);
             // Record the attempt first: an action that cannot be audited is not sent.
             try { Audit(Entry("attempted", null)); }
@@ -178,6 +309,12 @@ internal sealed class GuardedActions
 
     private async Task Send(Pending pending, IntegrationConnection connection, CancellationToken cancellationToken)
     {
+        if (pending.Path is not null)
+        {
+            using var content = new StringContent(pending.Body ?? "{}", System.Text.Encoding.UTF8, "application/json");
+            await _http.SendCommand(connection, pending.Path, content, cancellationToken);
+            return;
+        }
         switch (pending.Action)
         {
             case GuardedAction.ArrSearch:

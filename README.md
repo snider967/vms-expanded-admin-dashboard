@@ -44,9 +44,11 @@ Media Management's first write capability. Every action is off by default. Enabl
 - **Search again**: Sonarr `EpisodeSearch` or Radarr `MoviesSearch` for the episodes or movie in a download
 - **Recheck torrent**: qBittorrent recheck
 - **Resume torrent**: qBittorrent `start`, falling back to `resume` on 4.x
+- **Retry import**: for a download whose import is blocked, asks Sonarr/Radarr which files they found (`manualimport`). It then sends a `ManualImport` command for only the files they accept with **no rejection** and a complete series/episode or movie match. It uses `importMode: copy`, which becomes a hardlink when that is enabled, so the torrent keeps seeding. Rejections are never overridden and matches are never chosen here. If nothing qualifies, the button explains that the download needs Manual Import in Sonarr/Radarr.
+- **Approve request** / **Decline request**: Seerr `POST /request/{id}/approve|decline`, offered only for requests that are still pending when previewed
 
-Enabled actions appear as buttons on matching downloads in **Downloads**. Every action works the same way:
-- It targets only a download currently listed in the pipeline.
+Enabled download actions appear as buttons on matching downloads in **Downloads**. Approve/Decline appear in the **Requests** card. That card lists up to 20 pending Seerr requests, oldest first, with title, year, seasons, 4K and the requester's display name. Titles are looked up through Seerr and cached in memory. Every action works the same way:
+- It targets only a download currently listed in the pipeline, or a Seerr request that is still pending.
 - The server returns a preview of exactly what will be sent and a single-use token that expires after 2 minutes. The token is tied to the administrator who requested it.
 - The page asks for confirmation before sending.
 - Actions run one at a time, at most 10 per minute.

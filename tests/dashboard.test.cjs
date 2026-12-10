@@ -610,3 +610,99 @@ test("Subtitle coverage shows audit counts, staleness and plain-language unavail
     assert.equal(field("coverage-summary").textContent, "Jellyfin cannot read the coverage file.");
     assert.equal(field("coverage-counts").children.length, 0);
 });
+
+test("Requests list pending Seerr requests as text, offer Approve/Decline only when enabled, and Retry import explains rejections", async () => {
+    const calls = [];
+    const fields = new Map();
+    const listeners = new Map();
+    const makeElement = () => ({
+        value: "", checked: false, hidden: true, children: [], childNodes: [], dataset: {}, listeners: {},
+        addEventListener(event, callback) { this.listeners[event] = callback; },
+        replaceChildren(...children) { this.children = children.flatMap(child => child.fragment ? child.children : [child]); },
+        querySelectorAll() { return []; },
+        append(...children) { this.children.push(...children); this.childNodes.push(...children); }
+    });
+    const field = name => {
+        if (!fields.has(name)) {
+            const element = makeElement();
+            element.addEventListener = (event, callback) => listeners.set(name + ":" + event, callback);
+            fields.set(name, element);
+        }
+        return fields.get(name);
+    };
+    let enabled = [];
+    let previewStatus = 0;
+    let requests = { status: "read", diagnosticCode: null, total: 25, requests: [
+        { id: 41, type: "movie", title: "<b>The Matrix</b>", year: 1999, seasons: [], is4k: false, requestedBy: "Kid", requestedAt: new Date(Date.now() - 3 * 864e5).toISOString() },
+        { id: 42, type: "tv", title: "Show", year: null, seasons: [1, 2], is4k: true, requestedBy: null, requestedAt: null }
+    ] };
+    const view = { generatedAt: "2026-12-09T16:00:00Z", sources: [], severityCounts: { problem: 2 }, downloads: [
+        { service: "radarr", key: "b".repeat(40), title: "Movie", items: 1, stage: "importBlocked", severity: "problem", itemIds: [77] },
+        { service: "sonarr", key: "row:5", title: "No hash", items: 1, stage: "importBlocked", severity: "problem", itemIds: [] }
+    ] };
+    const isolated = script.slice(script.indexOf('const pipelinePath ='), script.indexOf('async function activate()'));
+    const harness = {
+        field, pipelineTab: { hidden: false }, pipelineConfig: null, pipelineBusy: false, signal: { aborted: false },
+        status: (key, value) => { field(key).textContent = value; },
+        document: { createElement: makeElement, createDocumentFragment: () => Object.assign(makeElement(), { fragment: true }) },
+        row: (title, detail) => ({ textContent: title + " | " + detail }), bytes: () => "1 GiB",
+        formatDate: () => "sampled", problem: error => error.message, console,
+        confirm: () => true,
+        read: async (url, params, max, payload, method) => {
+            calls.push({ url, payload, method });
+            if (url.endsWith("Actions/Settings")) return { enabled, available: ["arr-search", "torrent-recheck", "torrent-resume", "arr-import", "seerr-approve", "seerr-decline"] };
+            if (url.endsWith("Actions/Preview")) {
+                if (previewStatus) throw Object.assign(new Error("x"), { status: previewStatus });
+                return { action: payload.action, title: "T", description: "Approve this movie request in Seerr.", token: "tok" };
+            }
+            if (url.endsWith("Actions/Execute")) return { outcome: "completed" };
+            if (url.endsWith("Requests")) return requests;
+            return view;
+        }
+    };
+    vm.runInNewContext(isolated, harness);
+
+    await listeners.get("requests-load:click")();
+    assert.match(calls.find(call => call.url.endsWith("Requests")).url, /MediaManagement\/Requests$/);
+    assert.equal(field("requests-summary").textContent, "25 requests waiting for approval (showing the oldest 2).");
+    let items = field("requests-list").children;
+    assert.equal(items[0].children[0].textContent, "<b>The Matrix</b> (1999) | Movie · requested by Kid · 3 days old");
+    assert.equal(items[1].children[0].textContent, "Show · 4K | Series · seasons 1, 2");
+    assert.equal(items[0].children.length, 1, "no buttons while approve/decline are off");
+
+    enabled = ["seerr-approve"];
+    await listeners.get("requests-load:click")();
+    items = field("requests-list").children;
+    const approve = items[0].children.find(child => child.type === "button");
+    assert.deepEqual(items[0].children.filter(child => child.type === "button").map(button => button.textContent), ["Approve"]);
+    await approve.listeners.click();
+    const preview = calls.filter(call => call.url.endsWith("Actions/Preview")).at(-1);
+    assert.deepEqual({ ...preview.payload }, { action: "seerr-approve", key: "seerr:41" });
+    assert.match(field("requests-summary").textContent, /^Sent: Approve this movie request in Seerr\. Check requests again/);
+    previewStatus = 404;
+    await approve.listeners.click();
+    assert.match(field("requests-summary").textContent, /no longer waiting for approval/);
+    previewStatus = 0;
+
+    requests = { status: "read", total: 0, requests: [] };
+    await listeners.get("requests-load:click")();
+    assert.equal(field("requests-summary").textContent, "No requests are waiting for approval.");
+    requests = { status: "disabled", total: 0, requests: [] };
+    await listeners.get("requests-load:click")();
+    assert.match(field("requests-summary").textContent, /Enable Seerr/);
+
+    // Retry import: only on hashed downloads whose import is blocked; a 422 explains that rejections are never overridden.
+    enabled = ["arr-import"];
+    await listeners.get("downloads-load:click")();
+    const [hashed, rowKeyed] = field("downloads-list").children;
+    const buttons = item => item.children.filter(child => child.type === "button");
+    assert.deepEqual(buttons(hashed).map(button => button.textContent), ["Retry import"]);
+    assert.equal(buttons(rowKeyed).length, 0);
+    previewStatus = 422;
+    await buttons(hashed)[0].listeners.click();
+    assert.match(field("downloads-summary").textContent, /never overrides a rejection/);
+
+    const renderer = script.slice(script.indexOf("function renderRequests"), script.indexOf("async function loadRequests"));
+    assert.ok(!renderer.includes("innerHTML"), "requests must be rendered as text");
+    for (const name of ["arr-import", "seerr-approve", "seerr-decline"]) assert.ok(html.includes('data-desk="action-' + name + '"'), name + " needs a settings checkbox");
+});

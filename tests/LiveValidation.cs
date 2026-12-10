@@ -93,6 +93,56 @@ internal static class LiveValidation
         return failed ? 1 : 0;
     }
 
+    // `-- --live --actions`: read-only preview of Stage 14. For each download whose import is blocked, asks the
+    // Arr which files it found (GET manualimport) and counts what the guarded import would send; reads Seerr's
+    // pending requests. Nothing is executed. Prints counts only.
+    internal static async Task<int> RunActions(TextWriter writer)
+    {
+        var temp = Directory.CreateTempSubdirectory("vms-live-");
+        try
+        {
+            var http = IntegrationHttp.Shared;
+            var actions = new Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Actions.GuardedActions(temp.FullName,
+                new PipelineService(temp.FullName, http, TimeProvider.System), http, TimeProvider.System);
+            var reader = new ArrQueuePipeline(http);
+            foreach (var id in new[] { IntegrationId.Sonarr, IntegrationId.Radarr })
+            {
+                var connection = FromEnvironment(IntegrationRegistry.Resolve(id.ToString()));
+                if (connection is null) continue;
+                using var budget = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+                var result = await reader.Read(id, connection, DateTimeOffset.UtcNow, budget.Token);
+                var blocked = result.Downloads.Where(d => d.Stage == PipelineStage.ImportBlocked && ArrQueuePipeline.Hash(d.Key) is not null).ToArray();
+                int importable = 0, nothing = 0, failed = 0, files = 0, rejected = 0, candidates = 0;
+                foreach (var download in blocked)
+                {
+                    try
+                    {
+                        var plan = await actions.PlanImport(id, connection, download.Key, budget.Token);
+                        if (plan is null) nothing++;
+                        else { importable++; files += plan.Files; rejected += plan.Rejected; candidates += plan.Candidates; }
+                    }
+                    catch (IntegrationReadException) { failed++; }
+                }
+                await writer.WriteLineAsync(JsonSerializer.Serialize(new { Service = id.ToString(), ImportBlocked = blocked.Length,
+                    WouldImport = importable, NothingImportable = nothing, ReadFailed = failed, FilesToImport = files,
+                    RejectedInImportable = rejected, CandidatesInImportable = candidates }, Output));
+            }
+            if (FromEnvironment(IntegrationRegistry.Resolve("seerr")) is { } seerr)
+            {
+                // The key stays in memory: the reader gets the connection directly, nothing is saved.
+                var view = await new Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.Actions.SeerrRequests(() => seerr, http)
+                    .ReadPending(CancellationToken.None);
+                await writer.WriteLineAsync(JsonSerializer.Serialize(new { Seerr = view.Status, view.DiagnosticCode, Pending = view.Total,
+                    Listed = view.Requests.Length, WithTitles = view.Requests.Count(r => !r.Title.Contains("(TMDB ", StringComparison.Ordinal)) }, Output));
+            }
+            return 0;
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
     // A configured service passes when it authenticated and every capability was read.
     internal static string Classify(IntegrationObservation observation) =>
         observation.Access == AccessStatus.Authenticated && observation.Connectivity == Connectivity.Reachable

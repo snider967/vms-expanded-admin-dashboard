@@ -12,7 +12,8 @@ using MediaBrowser.Model.Querying;
 
 if (args.Contains("--live"))
 {
-    Environment.ExitCode = args.Contains("--pipeline") ? await LiveValidation.RunPipeline(Console.Out) : await LiveValidation.Run(Console.Out);
+    Environment.ExitCode = args.Contains("--pipeline") ? await LiveValidation.RunPipeline(Console.Out)
+    : args.Contains("--actions") ? await LiveValidation.RunActions(Console.Out) : await LiveValidation.Run(Console.Out);
     return;
 }
 

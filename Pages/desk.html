@@ -322,6 +322,15 @@
                 </section>
                 <section class="rad-card rad-section-head">
                     <div class="rad-top">
+                        <h2>Requests</h2>
+                        <button type="button" data-desk="requests-load">Check requests</button>
+                    </div>
+                    <p class="rad-muted">Seerr requests waiting for approval, oldest first (up to 20). Approve and Decline appear when those actions are turned on in settings.</p>
+                    <p data-desk="requests-summary" role="status"></p>
+                    <ul class="rad-list" data-desk="requests-list"></ul>
+                </section>
+                <section class="rad-card rad-section-head">
+                    <div class="rad-top">
                         <h2>Subtitle coverage</h2>
                         <button type="button" data-desk="coverage-load">Read coverage</button>
                     </div>
@@ -429,6 +438,9 @@
                             <label><input type="checkbox" data-desk="action-arr-search"> Search again (Sonarr/Radarr search for the episodes or movie in a download)</label>
                             <label><input type="checkbox" data-desk="action-torrent-recheck"> Recheck torrent (qBittorrent verifies data on disk)</label>
                             <label><input type="checkbox" data-desk="action-torrent-resume"> Resume torrent (qBittorrent start/resume)</label>
+                            <label><input type="checkbox" data-desk="action-arr-import"> Retry import (Sonarr/Radarr import only the files they accept without any rejection, by copy or hardlink)</label>
+                            <label><input type="checkbox" data-desk="action-seerr-approve"> Approve request (Seerr; it then sends the request to Sonarr/Radarr)</label>
+                            <label><input type="checkbox" data-desk="action-seerr-decline"> Decline request (Seerr)</label>
                             <button type="submit">Save action settings</button>
                             <button type="button" data-desk="actions-audit-load">Show recent actions</button>
                             <p role="status" data-desk="actions-status"></p>
@@ -2051,8 +2063,16 @@ const DeskAnalysis = (() => {
             { action: "torrent-recheck", label: "Recheck torrent", applies: download => !download.key.startsWith("row:")
                 && ["missingFiles", "importBlocked"].includes(download.stage) },
             { action: "torrent-resume", label: "Resume torrent", applies: download => !download.key.startsWith("row:")
-                && /paused|stopped/i.test(download.torrent?.state || "") }
+                && /paused|stopped/i.test(download.torrent?.state || "") },
+            { action: "arr-import", label: "Retry import", applies: download => !download.key.startsWith("row:")
+                && download.stage === "importBlocked" && ["sonarr", "radarr"].includes(download.service),
+                problems: { 422: "Nothing to import: every file found for this download is rejected by Sonarr/Radarr, or none is matched to an episode or movie. Fix it with Manual Import in Sonarr/Radarr; this button never overrides a rejection." } }
         ];
+        const requestActions = [
+            { action: "seerr-approve", label: "Approve" },
+            { action: "seerr-decline", label: "Decline" }
+        ];
+        const requestProblems = { 404: "That request is no longer waiting for approval. Check requests again." };
         const actionProblems = { 404: "That download is no longer in the queue. Check downloads again.",
             409: "That action is turned off in Media Management settings.",
             410: "The confirmation expired. Start the action again.",
@@ -2060,31 +2080,65 @@ const DeskAnalysis = (() => {
             429: "Another action is running or the rate limit was reached. Try again shortly.",
             502: "The service refused or could not complete the action." };
 
-        async function runAction(action, download) {
-            const preview = await read(pipelinePath + "Actions/Preview", undefined, 16 * 1024, { action, key: download.key }, "POST", 100_000);
+        async function runAction(action, key, statusKey = "downloads-summary", after = "Check downloads again in a minute to see the effect.") {
+            const preview = await read(pipelinePath + "Actions/Preview", undefined, 16 * 1024, { action, key }, "POST", 100_000);
             if (!confirm(preview.description + "\n\n" + preview.title + "\n\nThis request is written to the audit log.")) {
-                status("downloads-summary", "Action cancelled.");
+                status(statusKey, "Action cancelled.");
                 return;
             }
             await read(pipelinePath + "Actions/Execute", undefined, 4096, { token: preview.token }, "POST", 70_000);
-            status("downloads-summary", "Sent: " + preview.description + " Check downloads again in a minute to see the effect.");
+            status(statusKey, "Sent: " + preview.description + " " + after);
+        }
+
+        function actionButton(entry, key, statusKey, problems, after) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = entry.label;
+            button.addEventListener("click", () => runPipeline(statusKey, async () => {
+                try { await runAction(entry.action, key, statusKey, after); }
+                catch (error) {
+                    const message = entry.problems?.[error.status] || problems[error.status] || actionProblems[error.status];
+                    if (message) throw Object.assign(new Error(message), { status: 0 });
+                    throw error;
+                }
+            }));
+            return button;
         }
 
         function actionControls(download) {
-            const controls = guardedActions.filter(entry => enabledActions.includes(entry.action) && entry.applies(download));
-            return controls.map(entry => {
-                const button = document.createElement("button");
-                button.type = "button";
-                button.textContent = entry.label;
-                button.addEventListener("click", () => runPipeline("downloads-summary", async () => {
-                    try { await runAction(entry.action, download); }
-                    catch (error) {
-                        if (actionProblems[error.status]) throw Object.assign(new Error(actionProblems[error.status]), { status: 0 });
-                        throw error;
-                    }
-                }));
-                return button;
-            });
+            return guardedActions.filter(entry => enabledActions.includes(entry.action) && entry.applies(download))
+                .map(entry => actionButton(entry, download.key, "downloads-summary", {}));
+        }
+
+        function renderRequests(view) {
+            if (view.status !== "read") {
+                status("requests-summary", view.status === "disabled" ? "Enable Seerr in Media Management settings to see requests."
+                    : "Seerr could not be read (" + pipelineLabel(view.diagnosticCode || "unavailable") + ").");
+                field("requests-list").replaceChildren();
+                return;
+            }
+            const now = Date.now();
+            status("requests-summary", view.total === 0 ? "No requests are waiting for approval."
+                : view.total + " request" + (view.total === 1 ? "" : "s") + " waiting for approval"
+                    + (view.total > view.requests.length ? " (showing the oldest " + view.requests.length + ")" : "") + ".");
+            field("requests-list").replaceChildren(...view.requests.map(request => {
+                const item = document.createElement("li");
+                item.append(row(request.title + (request.year ? " (" + request.year + ")" : "") + (request.is4k ? " · 4K" : ""), [
+                    request.type === "movie" ? "Movie" : "Series",
+                    request.seasons?.length ? "season" + (request.seasons.length === 1 ? " " : "s ") + request.seasons.join(", ") : null,
+                    request.requestedBy ? "requested by " + request.requestedBy : null,
+                    request.requestedAt ? ageText(request.requestedAt, now) : null
+                ].filter(Boolean).join(" · ")));
+                item.append(...requestActions.filter(entry => enabledActions.includes(entry.action))
+                    .map(entry => actionButton(entry, "seerr:" + request.id, "requests-summary", requestProblems,
+                        "Check requests again to see the change.")));
+                return item;
+            }));
+        }
+
+        async function loadRequests() {
+            try { await loadActionSettings(); } catch { enabledActions = []; }
+            renderRequests(await read(pipelinePath + "Requests", undefined, 256 * 1024, undefined, "GET", 100_000));
         }
 
         async function loadActionSettings() {
@@ -2185,12 +2239,13 @@ const DeskAnalysis = (() => {
         field("pipeline-reload").addEventListener("click", () => runPipeline("pipeline-summary", loadPipeline));
         field("downloads-load").addEventListener("click", () => runPipeline("downloads-summary", () => loadDownloads(Boolean(pipelineDownloads))));
         field("downloads-all").addEventListener("change", () => renderDownloads(pipelineDownloads));
+        field("requests-load").addEventListener("click", () => runPipeline("requests-summary", loadRequests));
         field("coverage-load").addEventListener("click", () => runPipeline("coverage-summary", async () =>
             renderCoverage(await read(pipelinePath + "LocalTools", undefined, 16 * 1024))));
         field("actions-form").addEventListener("submit", event => {
             event.preventDefault();
             void runPipeline("actions-status", async () => {
-                const enabled = guardedActions.map(entry => entry.action).filter(name => field("action-" + name).checked);
+                const enabled = [...guardedActions, ...requestActions].map(entry => entry.action).filter(name => field("action-" + name).checked);
                 const result = await read(pipelinePath + "Actions/Settings", undefined, 4096, { enabled });
                 enabledActions = result.enabled;
                 status("actions-status", result.enabled.length ? "Enabled: " + result.enabled.join(", ") + "." : "All actions are off.");

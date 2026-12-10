@@ -38,6 +38,7 @@ public sealed partial class DiagnosticsController
                 ActionOutcome.NotFound => NotFound(),
                 ActionOutcome.NotApplicable => UnprocessableEntity(),
                 ActionOutcome.Busy => StatusCode(429),
+                ActionOutcome.Failed => StatusCode(502),
                 _ => Conflict()
             };
         }
@@ -63,6 +64,16 @@ public sealed partial class DiagnosticsController
                 _ => Conflict()
             };
         }
+        catch (Exception e) when (Unavailable(e)) { return StatusCode(503); }
+    }
+
+    // Seerr requests waiting for approval (administrator-only: titles and requester display names).
+    [HttpGet("MediaManagement/Requests")]
+    public async Task<IActionResult> ReadPendingRequests(CancellationToken cancellationToken)
+    {
+        if (!IsAccountAdministrator()) return Forbid();
+        if (Actions is not { } actions) return StatusCode(503);
+        try { return new JsonResult(await actions.Requests.ReadPending(cancellationToken), MediaWireFormat); }
         catch (Exception e) when (Unavailable(e)) { return StatusCode(503); }
     }
 
