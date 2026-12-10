@@ -77,7 +77,8 @@ internal static class MediaManagementTests
             "A refresh ran before a configured feature was loaded.");
         Check(await controller.SetMediaManagementIntegration("invalid", new(), CancellationToken.None) is BadRequestObjectResult,
             "An invalid service did not return a sanitized validation error.");
-        Console.WriteLine("Media Management default-off gates, independent settings, credential persistence and route guards passed.");
+        FeatureSwitches(paths);
+        Console.WriteLine("Media Management default-off gates, independent settings, credential persistence, route guards and feature switches (alerts, local helper jobs) passed.");
     }
 
     [SupportedOSPlatform("linux")]
@@ -102,6 +103,39 @@ internal static class MediaManagementTests
         try { operation(); }
         catch (InvalidMediaSettingsException) { return; }
         throw new InvalidOperationException("Invalid Media Management input was accepted.");
+    }
+
+    // Media alerts and local helper jobs can be switched off independently of the services (Vivian, release 0.8).
+    private static void FeatureSwitches(IApplicationPaths paths)
+    {
+        var store = new MediaManagementSettings(paths.DataPath);
+        store.SetEnabled(true);
+        var file = Path.Combine(paths.DataPath, "remote-admin-desk", "media-management", "configuration.json");
+        // A settings file written by an earlier 0.8 build has neither switch: alerts stay on, helper jobs stay off.
+        var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        node.Remove("localTools");
+        node.Remove("mediaAlerts");
+        File.WriteAllText(file, node.ToJsonString());
+        var legacy = store.ReadView();
+        Check(legacy is { Enabled: true, LocalTools: false, MediaAlerts: true } && store.MediaAlertsEnabled() && !store.LocalToolsEnabled()
+            && store.GetEnabledConnection(IntegrationId.Sonarr) is not null, "Existing settings must load with alerts on and helper jobs off.");
+
+        var view = store.SetEnabled(true, localTools: true, mediaAlerts: false);
+        Check(view is { LocalTools: true, MediaAlerts: false } && store.LocalToolsEnabled() && !store.MediaAlertsEnabled(), "Switches must save.");
+        Check(store.SetEnabled(true) is { LocalTools: true, MediaAlerts: false }, "Saving only the main switch keeps the feature switches.");
+        store.SetEnabled(false);
+        Check(!store.LocalToolsEnabled() && !store.MediaAlertsEnabled(), "Turning Media Management off turns both features off.");
+        store.SetEnabled(true, localTools: false, mediaAlerts: true);
+
+        var reads = 0;
+        var off = new Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.LocalToolsService(TimeProvider.System,
+            () => { reads++; return "/nonexistent/coverage.json"; }, () => { reads++; return "/nonexistent"; }, () => store.LocalToolsEnabled());
+        var result = off.Read();
+        Check(result is { Enabled: false, Helpers.Length: 0 } && result.SubtitleCoverage.Status == "disabled" && reads == 0,
+            "Switched-off helper jobs must not touch any file.");
+        Check(Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.LocalToolsService.DigestLine(result.SubtitleCoverage) is null
+            && Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.HelperStatus.DigestLine(result.Helpers) is null,
+            "Switched-off helper jobs add nothing to the digest.");
     }
 
     private static void Check(bool condition, string message)

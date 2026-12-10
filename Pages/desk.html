@@ -401,7 +401,9 @@
                     <div data-desk="pipeline-config" hidden>
                         <form data-desk="pipeline-enable-form">
                             <label><input type="checkbox" data-desk="pipeline-enabled"> Enable Media Management</label>
-                            <button type="submit">Save feature setting</button>
+                            <label><input type="checkbox" data-desk="pipeline-alerts"> Media alerts and digest section (Discord, needs the diagnostics webhook)</label>
+                            <label><input type="checkbox" data-desk="pipeline-local-tools"> Local helper jobs (only for servers that run this server's helper scripts)</label>
+                            <button type="submit">Save feature settings</button>
                         </form>
                         <form data-desk="pipeline-service-form">
                             <div class="rad-field">
@@ -2247,6 +2249,8 @@ const DeskAnalysis = (() => {
         function renderPipelineSettings(result, selected) {
             pipelineConfig = result;
             field("pipeline-enabled").checked = result.enabled;
+            field("pipeline-alerts").checked = result.mediaAlerts !== false;
+            field("pipeline-local-tools").checked = result.localTools === true;
             pipelineTab.hidden = !result.enabled;
             const menu = field("pipeline-service");
             menu.replaceChildren(...result.integrations.map(service => {
@@ -2273,6 +2277,12 @@ const DeskAnalysis = (() => {
         field("requests-load").addEventListener("click", () => runPipeline("requests-summary", loadRequests));
         field("coverage-load").addEventListener("click", () => runPipeline("coverage-summary", async () => {
             const tools = await read(pipelinePath + "LocalTools", undefined, 128 * 1024);
+            if (tools.enabled === false) {
+                status("coverage-summary", "Local helper jobs are turned off. Turn them on in Settings → Media Management if this server runs the helper scripts.");
+                field("coverage-counts").replaceChildren();
+                field("helpers-list").replaceChildren();
+                return;
+            }
             renderCoverage(tools);
             renderHelpers(tools.helpers);
         }));
@@ -2307,7 +2317,8 @@ const DeskAnalysis = (() => {
         field("pipeline-enable-form").addEventListener("submit", event => {
             event.preventDefault();
             void runPipeline("pipeline-config-status", async () => {
-                const settings = await read(pipelinePath + "Settings", undefined, 24 * 1024, { enabled: field("pipeline-enabled").checked });
+                const settings = await read(pipelinePath + "Settings", undefined, 24 * 1024, { enabled: field("pipeline-enabled").checked,
+                    mediaAlerts: field("pipeline-alerts").checked, localTools: field("pipeline-local-tools").checked });
                 renderPipelineSettings(settings, field("pipeline-service").value);
                 status("pipeline-config-status", settings.enabled ? "Media Management enabled." : "Media Management disabled.");
             });

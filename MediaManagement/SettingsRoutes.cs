@@ -50,7 +50,7 @@ public sealed partial class DiagnosticsController
     [RequestSizeLimit(2048)]
     [Consumes("application/json")]
     public Task<IActionResult> SetMediaManagementEnabled([FromBody] MediaManagementChange change, CancellationToken cancellationToken) =>
-        MediaSettings(settings => settings.SetEnabled(change.Enabled), cancellationToken, notify: true);
+        MediaSettings(settings => settings.SetEnabled(change.Enabled, change.LocalTools, change.MediaAlerts), cancellationToken, notify: true);
 
     [HttpPut("MediaManagement/Settings/{id}")]
     [RequestSizeLimit(16 * 1024)]
@@ -59,7 +59,7 @@ public sealed partial class DiagnosticsController
         MediaSettings(settings => settings.SetIntegration(id, change.Enabled, change.BaseUrl, change.Authentication,
             change.Username, change.Credential, change.ClearCredential, change.PollSeconds, change.TimeoutSeconds), cancellationToken, notify: true);
 
-    public sealed record MediaManagementChange(bool Enabled);
+    public sealed record MediaManagementChange(bool Enabled, bool? LocalTools = null, bool? MediaAlerts = null);
     public sealed class IntegrationChange
     {
         public bool Enabled { get; init; }

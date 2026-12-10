@@ -2,16 +2,21 @@ namespace Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools;
 
 // Status of this server's own helper jobs: the SRT coverage audit (re-read only when the file changes) and
 // the small per-helper status files (HelperStatus) once the helpers write them.
-internal sealed class LocalToolsService(TimeProvider clock, Func<string>? coveragePath = null, Func<string>? helperDirectory = null)
+internal sealed class LocalToolsService(TimeProvider clock, Func<string>? coveragePath = null, Func<string>? helperDirectory = null,
+    Func<bool>? enabled = null)
 {
+    private readonly Func<bool> _enabled = enabled ?? (() => true);
+    private static readonly SubtitleCoverageView Off = SubtitleCoverage.Disabled();
     private readonly Func<string> _helperDirectory = helperDirectory ?? HelperStatus.ConfiguredDirectory;
     private readonly object _gate = new();
     private readonly Func<string> _coveragePath = coveragePath ?? SubtitleCoverage.ConfiguredPath;
     private (string Path, DateTime Modified, long Length, SubtitleCoverageView View)? _coverage;
 
-    internal sealed record View(SubtitleCoverageView SubtitleCoverage, HelperStatusView[] Helpers);
+    internal sealed record View(SubtitleCoverageView SubtitleCoverage, HelperStatusView[] Helpers, bool Enabled = true);
 
-    internal View Read() => new(ReadCoverage(), HelperStatus.Read(_helperDirectory(), clock.GetUtcNow()));
+    // When the feature is off (Media Management settings), no file is touched.
+    internal View Read() => !_enabled() ? new(Off, [], false)
+        : new(ReadCoverage(), HelperStatus.Read(_helperDirectory(), clock.GetUtcNow()));
 
     private SubtitleCoverageView ReadCoverage()
     {

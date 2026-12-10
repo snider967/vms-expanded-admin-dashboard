@@ -625,6 +625,12 @@ test("Subtitle coverage shows audit counts, staleness and plain-language unavail
     assert.match(helpers[1].children[0].textContent, /^SRT acquisition · Failed \(stale\) \| updated 2 h old · last success 2 h old · Provider timeout · Submitted 0 · <b>x<\/b> 1$/);
     assert.equal(helpers[1].dataset.severity, "problem");
     assert.equal(helpers[2].children[0].textContent, "qBittorrent queue rotation | status files not set up yet");
+    response = { enabled: false, subtitleCoverage: { status: "disabled", statusCounts: {} }, helpers: [] };
+    await listeners.get("coverage-load:click")();
+    assert.match(field("coverage-summary").textContent, /^Local helper jobs are turned off\./);
+    assert.equal(field("helpers-list").children.length, 0);
+    for (const name of ["pipeline-alerts", "pipeline-local-tools"]) assert.ok(html.includes('data-desk="' + name + '"'), name + " switch missing");
+    assert.match(script, /mediaAlerts: field\("pipeline-alerts"\)\.checked, localTools: field\("pipeline-local-tools"\)\.checked/);
     const renderer = script.slice(script.indexOf("function renderHelpers"), script.indexOf("async function loadPipeline"));
     assert.ok(!renderer.includes("innerHTML"), "helper rows must be rendered as text");
 });

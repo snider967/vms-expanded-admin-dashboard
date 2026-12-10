@@ -10,13 +10,24 @@ In **Overview → Playback troubleshooting**, **Check recent transcodes** summar
 
 ## Release status
 
-**0.7.0.0** adds the daily Discord health digest, actionable diagnostic alerts, and administrator incident history. **0.6.2.0** introduced complete event history across the Overview ranges and a separate storage range selector. See [GitHub Releases](https://github.com/snider967/vms-expanded-admin-dashboard/releases) for packages.
+**0.8.0.0** adds optional Media Management: monitoring for Sonarr, Radarr, Bazarr, Prowlarr, Seerr, qBittorrent and Gluetun, a Downloads view with episode ranges, media alerts with recovery notices, guarded actions (search, recheck, resume, import retry, Seerr approve/decline) and local helper status. Everything is off until an administrator turns it on. **0.7.0.0** adds the daily Discord health digest, actionable diagnostic alerts, and administrator incident history. **0.6.2.0** introduced complete event history across the Overview ranges and a separate storage range selector. See [GitHub Releases](https://github.com/snider967/vms-expanded-admin-dashboard/releases) for packages.
 
 ## Media Management in v0.8.0.0
 
 Open **Settings → Media Management** to opt in to read-only monitoring. Enable only the services you want to monitor. Each service has its own URL prefix, credentials, polling interval and request timeout. Remote public endpoints require HTTPS. The **Media Management** tab shows cached observations and their freshness, and **Test saved connection** performs an explicit read-only retest.
 
 Existing diagnostic and notification settings continue to use their established configuration. A pre-existing Sonarr or Radarr connection is separate from the optional pipeline settings.
+
+**Turning features on and off.** Every part of Media Management is optional, so servers with a different acquisition stack, or none, are unaffected:
+- **Enable Media Management** is the main switch. While it is off, the tab is hidden, nothing is polled, and no service is contacted by views, actions, alerts or the digest.
+- Each **service** is enabled separately. Configure only the ones you run; the rest stay off.
+- **Media alerts and digest section** (on by default once Media Management is on) controls the Discord alerts and the digest's Media section. Turning it off stops the scan and digest from reading the services.
+- **Local helper jobs** (off by default) shows the status of helper scripts that only some servers run (SRT coverage audit and helper status files). While it is off, no helper file is read.
+- **Guarded actions** are each off until enabled in **Guarded actions**.
+
+All Media Management routes require a signed-in Jellyfin administrator (`RequiresElevation` plus a user session; API keys are refused). They work from any browser or network the administrator signs in from. Service addresses are resolved by the Jellyfin server, not by the browser.
+
+**Known limitation:** the older **Sonarr and Radarr** API-key fields under Plugin settings (the 0.7 Queue panel) still read `127.0.0.1:8989` and `127.0.0.1:7878` on the Jellyfin server. If your Arr services run elsewhere, leave those fields blank and use Media Management, which takes any URL.
 
 
 ### Downloads (pipeline view)

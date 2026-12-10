@@ -24,6 +24,9 @@ internal static class SubtitleCoverage
     internal static string ConfiguredPath() =>
         Environment.GetEnvironmentVariable(PathVariable) is { Length: > 0 } path && Path.IsPathFullyQualified(path) ? path : DefaultPath;
 
+    internal static SubtitleCoverageView Disabled() =>
+        new("disabled", null, false, null, null, null, null, null, new Dictionary<string, int>(), null);
+
     internal static SubtitleCoverageView Read(string path, DateTimeOffset now)
     {
         try

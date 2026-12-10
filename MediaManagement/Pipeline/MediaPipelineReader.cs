@@ -14,6 +14,9 @@ internal static class MediaPipelineReader
     internal static async Task<Snapshot> Read(IServiceProvider? services, CancellationToken cancellationToken)
     {
         if (services?.GetService<MediaPolling>() is not { IsEnabled: true } polling) return new(null, null);
+        // "Media alerts and digest section" switch (Media Management settings). Off: nothing is read.
+        if (services.GetService<MediaBrowser.Common.Configuration.IApplicationPaths>() is { } paths
+            && !new MediaManagementSettings(paths.DataPath).MediaAlertsEnabled()) return new(null, null);
         var view = polling.CachedView();
         if (services.GetService<PipelineService>() is not { } pipeline) return new(view, null);
         try

@@ -11,17 +11,35 @@ internal sealed class MediaManagementSettings(string dataPath)
     private readonly string _directory = PrivateMediaFiles.Root(dataPath);
     private string SettingsPath => Path.Combine(_directory, "configuration.json");
 
-    private sealed record SavedSettings(int Version, bool Enabled, Dictionary<string, SavedIntegration> Integrations);
+    // LocalTools: this server's helper jobs (off by default: they only exist on servers that run them).
+    // MediaAlerts: Discord alerts and the digest's Media section (on by default once Media Management is on).
+    private sealed record SavedSettings(int Version, bool Enabled, Dictionary<string, SavedIntegration> Integrations,
+        bool LocalTools = false, bool MediaAlerts = true);
     private sealed record SavedIntegration(bool Enabled, string? BaseUrl, Authentication Authentication,
         string? Username, string? Credential, int PollSeconds, int TimeoutSeconds, string? Revision = null);
 
-    internal sealed record SettingsView(bool Enabled, IntegrationView[] Integrations);
+    internal sealed record SettingsView(bool Enabled, IntegrationView[] Integrations, bool LocalTools = false, bool MediaAlerts = true);
     internal sealed record IntegrationView(string Id, string Name, bool Enabled, string? BaseUrl, string Authentication,
         bool CredentialConfigured, int PollSeconds, int TimeoutSeconds, string[] AuthenticationModes, string[] Capabilities);
 
     internal SettingsView ReadView() => Describe(Read());
 
-    internal SettingsView SetEnabled(bool enabled) => Update(current => current with { Enabled = enabled });
+    internal SettingsView SetEnabled(bool enabled, bool? localTools = null, bool? mediaAlerts = null) => Update(current => current with
+    {
+        Enabled = enabled, LocalTools = localTools ?? current.LocalTools, MediaAlerts = mediaAlerts ?? current.MediaAlerts
+    });
+
+    // Feature gates for background work and routes. An unreadable settings file counts as "off".
+    internal bool LocalToolsEnabled() => Safe(settings => settings is { Enabled: true, LocalTools: true });
+
+    internal bool MediaAlertsEnabled() => Safe(settings => settings is { Enabled: true, MediaAlerts: true });
+
+    private bool Safe(Func<SavedSettings, bool> test)
+    {
+        try { return test(Read()); }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException
+            or InvalidMediaSettingsException) { return false; }
+    }
 
     internal SettingsView SetIntegration(string id, bool enabled, string? baseUrl, string authentication,
         string? username, string? credential, bool clearCredential, int pollSeconds, int timeoutSeconds)
@@ -140,7 +158,7 @@ internal sealed class MediaManagementSettings(string dataPath)
                 (entry?.Authentication ?? definition.AuthenticationModes[0]).ToString(), entry?.Credential is not null,
                 entry?.PollSeconds ?? 300, entry?.TimeoutSeconds ?? 10,
                 definition.AuthenticationModes.Select(mode => mode.ToString()).ToArray(), definition.Capabilities.ToArray());
-        }).ToArray());
+        }).ToArray(), current.LocalTools, current.MediaAlerts);
 
     private static bool ValidSecret(string? value, int maximum) =>
         value is null || (value.Length > 0 && value.Length <= maximum && !value.Any(char.IsControl));
