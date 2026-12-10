@@ -399,6 +399,22 @@ test("Media Management UI uses the saved cache and clears secret inputs after lo
     assert.equal(field("pipeline-config-status").textContent, "Sonarr saved. Add its credentials and enable polling to start checks.");
 });
 
+test("Ages under an hour read in minutes, not \"0 h old\"", () => {
+    const isolated = script.slice(script.indexOf("function ageText"), script.indexOf("// Sonarr downloads: which episodes"));
+    const context = {};
+    vm.runInNewContext(isolated, context);
+    const now = Date.parse("2026-12-09T22:00:00Z");
+    const ago = minutes => new Date(now - minutes * 60000).toISOString();
+    assert.equal(context.ageText(ago(0.2), now), "just now");
+    assert.equal(context.ageText(ago(7), now), "7 min old");
+    assert.equal(context.ageText(ago(59), now), "59 min old");
+    assert.equal(context.ageText(ago(60), now), "1 h old");
+    assert.equal(context.ageText(ago(47 * 60), now), "47 h old");
+    assert.equal(context.ageText(ago(72 * 60), now), "3 days old");
+    assert.equal(context.ageText(null, now), null);
+    assert.equal(context.ageText(ago(-10), now), null, "future times are not shown");
+});
+
 test("Collapsed service cards say when credentials are rejected, and long titles wrap", () => {
     const isolated = script.slice(script.indexOf("function serviceHeadline"), script.indexOf("// ---- Media Management presentation"));
     const context = { pipelineLabel: value => ({ reachable: "Reachable", tested: "Tested version", unknown: "Unknown" })[value] || value };

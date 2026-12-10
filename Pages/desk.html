@@ -2308,6 +2308,10 @@ const DeskAnalysis = (() => {
             if (!value) return null;
             const hours = (now - Date.parse(value)) / 3_600_000;
             if (!Number.isFinite(hours) || hours < 0) return null;
+            if (hours < 1) {
+                const minutes = Math.round(hours * 60);
+                return minutes < 1 ? "just now" : minutes + " min old";
+            }
             return hours < 48 ? Math.round(hours) + " h old" : Math.round(hours / 24) + " days old";
         }
 
