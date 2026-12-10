@@ -22,7 +22,8 @@ internal static class ProwlarrAdapterTests
             && Metric(result, "statistics", "indexerGrabs24h") == 4
             && Metric(result, "statistics", "failedIndexerGrabs24h") == 1
             && result.Capabilities.Single(cap => cap.Key == "statistics").Status == CapabilityStatus.Available
-            && Metric(result, "statistics", "slowestIndexerMeanResponseMs24h") == 275
+            && Metric(result, "statistics", "slowestIndexerMeanResponseMs24h") == 30000
+            && Metric(result, "statistics", "indexersSlowerThanThreshold24h") == 1 // 30 s exactly counts; 85 ms does not
             && Metric(result, "applications", "applicationsWithSyncConfigured") == 1,
             "Prowlarr capabilities do not match the source statistics.");
         Check(!JsonSerializer.Serialize(result).Contains("sensitive-fixture-value"), "Prowlarr leaked upstream fields.");
@@ -75,7 +76,7 @@ internal static class ProwlarrAdapterTests
                 "indexer" => """[{"enable":true,"fields":["sensitive-fixture-value"]},{"enable":false}]""",
                 "indexerstatus" => """[{"mostRecentFailure":"2026-11-24T11:58:00Z","disabledTill":"2026-11-24T12:15:00Z"},{"mostRecentFailure":null,"disabledTill":null}]""",
                 "indexerstats" when Partial => """{"indexers":[{"numberOfQueries":9,"numberOfFailedQueries":1,"averageResponseTime":85},{"numberOfQueries":12,"numberOfFailedQueries":3,"averageResponseTime":275}]}""",
-                "indexerstats" => """{"indexers":[{"numberOfQueries":9,"numberOfFailedQueries":1,"numberOfRssQueries":10,"numberOfFailedRssQueries":0,"numberOfGrabs":1,"numberOfFailedGrabs":0,"averageResponseTime":85},{"numberOfQueries":12,"numberOfFailedQueries":3,"numberOfRssQueries":20,"numberOfFailedRssQueries":2,"numberOfGrabs":3,"numberOfFailedGrabs":1,"averageResponseTime":275}]}""",
+                "indexerstats" => """{"indexers":[{"numberOfQueries":9,"numberOfFailedQueries":1,"numberOfRssQueries":10,"numberOfFailedRssQueries":0,"numberOfGrabs":1,"numberOfFailedGrabs":0,"averageResponseTime":85},{"numberOfQueries":12,"numberOfFailedQueries":3,"numberOfRssQueries":20,"numberOfFailedRssQueries":2,"numberOfGrabs":3,"numberOfFailedGrabs":1,"averageResponseTime":30000}]}""",
                 "applications" => Partial ? """[{"enable":true,"syncLevel":"future"}]""" : """[{"enable":true,"syncLevel":"fullSync"}]""",
                 _ => throw new InvalidOperationException("Unexpected Prowlarr route.")
             };

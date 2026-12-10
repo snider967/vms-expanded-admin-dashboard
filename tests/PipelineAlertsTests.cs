@@ -14,10 +14,14 @@ internal static class PipelineAlertsTests
     internal static async Task Run(IApplicationPaths paths, ITaskManager tasks)
     {
         Conditions();
+        SlowIndexers();
+        Baseline();
+        Recoveries();
+        StateCompatibility();
         Throttling();
         Digest();
         await DigestDelivery(paths, tasks);
-        Console.WriteLine("Media alerts (credentials, outage grace, indexer backoff, stuck downloads), 12 h throttling, digest lines and due-only reads passed.");
+        Console.WriteLine("Media alerts (credentials, outage grace, indexer backoff, slow indexers, stuck downloads), first-enable baseline, recovery notices, saved-state compatibility, 12 h throttling, digest lines and due-only reads passed.");
     }
 
     private static void Conditions()
@@ -52,6 +56,143 @@ internal static class PipelineAlertsTests
         var stale = Polling(Service("prowlarr", Observation(IntegrationId.Prowlarr),
             lastUsable: Observation(IntegrationId.Prowlarr, backoff: 3, at: Now.AddHours(-3))));
         Check(PipelineAlerts.Conditions(stale, null, Now).Length == 0, "Indexer backoff from an old observation must not alert.");
+    }
+
+    private static void SlowIndexers()
+    {
+        IntegrationObservation Stats(long slowest, long count, DateTimeOffset at) =>
+            new(IntegrationId.Prowlarr, at, Connectivity.Reachable, AccessStatus.Authenticated, Compatibility.Tested, ServiceHealth.Healthy,
+                "2.5.2", "v1", [new("statistics", CapabilityStatus.Available,
+                    [new("slowestIndexerMeanResponseMs24h", slowest), new("indexersSlowerThanThreshold24h", count)])]);
+        var slow = PipelineAlerts.Conditions(Polling(Service("prowlarr", Stats(41_250, 2, Now.AddMinutes(-5)))), null, Now);
+        Check(slow.Single() is { Key: "media-slow-indexers" } notice
+            && notice.Text == "2 Prowlarr indexer(s) averaged 30 s or more per query over the last day (slowest 41.3 s). Check Prowlarr indexers.",
+            "Slow indexer alert: " + string.Join(",", slow.Select(n => n.Text)));
+        Check(PipelineAlerts.Conditions(Polling(Service("prowlarr", Stats(25_900, 0, Now.AddMinutes(-5)))), null, Now).Length == 0,
+            "YTS at 25.9 s (today's live value) must not alert at the 30 s threshold.");
+        Check(PipelineAlerts.Conditions(Polling(Service("prowlarr", Stats(41_250, 2, Now.AddHours(-3)))), null, Now).Length == 0,
+            "Statistics older than 2 h must not alert.");
+    }
+
+    private static PipelineView View(params (string Service, string Key, PipelineSeverity Severity, double AgeDays)[] downloads) =>
+        View(downloads, truncated: null, unavailable: null);
+
+    private static PipelineView View((string Service, string Key, PipelineSeverity Severity, double AgeDays)[] downloads,
+        string? truncated, string? unavailable)
+    {
+        var sources = new[] { "radarr", "sonarr" }.Select(service => service == unavailable
+            ? new PipelineSource(service, "unavailable", 0, 0, false, "network-unavailable")
+            : new PipelineSource(service, "read", 5, service == truncated ? 900 : 5, service == truncated, null)).ToArray();
+        return new(Now, sources, new Dictionary<string, int>(), new Dictionary<string, int>(), downloads
+            .Where(d => d.Service != unavailable)
+            .Select(d => new PipelineDownload(d.Service, d.Key, SecretTitle, 1,
+                d.Severity == PipelineSeverity.Problem ? PipelineStage.MissingFiles : PipelineStage.Downloading,
+                d.Severity, Now.AddDays(-d.AgeDays), 10, 5, SecretDetail, null)).ToArray());
+    }
+
+    private static void Baseline()
+    {
+        var media = Polling(Service("sonarr", Observation(IntegrationId.Sonarr)), Service("radarr", Observation(IntegrationId.Radarr)));
+        // First scan after enabling: 40-day-old backlog is acknowledged, nothing alerts.
+        var first = PipelineAlerts.Assess(null, media,
+            View([("sonarr", "old1", PipelineSeverity.Problem, 40), ("sonarr", "old2", PipelineSeverity.Problem, 2), ("sonarr", "ok", PipelineSeverity.Info, 1)],
+                truncated: null, unavailable: "radarr"), Now);
+        Check(first.Conditions.Length == 0 && first.Next.BaselineKeys.SequenceEqual(["sonarr:old1", "sonarr:old2"])
+            && first.Next.BaselineServices.SequenceEqual(["sonarr"]) && first.Next.BaselineAt == Now,
+            "The existing backlog must be baselined on the first scan: " + string.Join(",", first.Next.BaselineKeys));
+
+        // Later: a new stuck Sonarr download alerts; Radarr's first successful read is baselined, not alerted.
+        var second = PipelineAlerts.Assess(first.Next, media,
+            View(("sonarr", "old1", PipelineSeverity.Problem, 41), ("sonarr", "old2", PipelineSeverity.Problem, 3),
+                ("sonarr", "new", PipelineSeverity.Problem, 2), ("radarr", "r-old", PipelineSeverity.Problem, 30)), Now);
+        Check(second.Conditions.Single() is { Key: "media-downloads" } n && n.Text.StartsWith("1 download(s) have had problems")
+            && second.Next.BaselineKeys.SequenceEqual(["radarr:r-old", "sonarr:old1", "sonarr:old2"]) && second.Next.BaselineAt == Now,
+            "Only downloads that became stuck after the baseline may alert: " + string.Join(",", second.Conditions.Select(c => c.Text)));
+
+        // A complete read prunes acknowledged downloads that left the queue or recovered; a truncated read does not.
+        var truncated = PipelineAlerts.Assess(second.Next, media,
+            View([("radarr", "r-old", PipelineSeverity.Problem, 30)], truncated: "sonarr", unavailable: null), Now);
+        Check(truncated.Next.BaselineKeys.Contains("sonarr:old1"), "A truncated read must not prune the baseline.");
+        var pruned = PipelineAlerts.Assess(truncated.Next, media,
+            View(("sonarr", "old2", PipelineSeverity.Info, 3), ("radarr", "r-old", PipelineSeverity.Problem, 30)), Now);
+        Check(pruned.Next.BaselineKeys.SequenceEqual(["radarr:r-old"]), "Gone or recovered downloads must leave the baseline.");
+        var refailed = PipelineAlerts.Assess(pruned.Next, media,
+            View(("sonarr", "old2", PipelineSeverity.Problem, 3), ("radarr", "r-old", PipelineSeverity.Problem, 30)), Now);
+        Check(refailed.Conditions.Single().Key == "media-downloads", "A baselined download that fails again is a new problem.");
+
+        // An unavailable pipeline keeps the baseline; disabling Media Management (or alerts) forgets it.
+        Check(PipelineAlerts.Assess(pruned.Next, media, null, Now).Next.BaselineKeys.SequenceEqual(pruned.Next.BaselineKeys),
+            "A failed pipeline read must keep the baseline.");
+        Check(PipelineAlerts.Assess(pruned.Next, null, null, Now).Next == PipelineAlerts.Empty
+            && PipelineAlerts.Assess(pruned.Next, new(false, true, null, []), null, Now).Next == PipelineAlerts.Empty,
+            "Turning alerts or Media Management off must reset the baseline.");
+        Check(!JsonSerializer.Serialize(pruned.Next).Contains(SecretTitle), "The baseline must hold keys only, never titles.");
+    }
+
+    private static void Recoveries()
+    {
+        var down = Polling(Service("bazarr", Observation(IntegrationId.Bazarr), firstFailure: Now.AddHours(-1)),
+            Service("sonarr", Observation(IntegrationId.Sonarr, AccessStatus.AuthenticationFailed)));
+        var first = PipelineAlerts.Assess(null, down, View(("sonarr", "a", PipelineSeverity.Info, 1)), Now);
+        var (health, sent) = HealthAlerts.Evaluate(new DeskState.Diagnostics([], [], null, null), Now, false, 0, false, [], [],
+            first.Conditions, first.Recoveries);
+        health = PipelineAlerts.Acknowledge(HealthAlerts.Acknowledge(health with { Media = first.Next }, sent, Now), first.Next, sent);
+        Check(health.Media!.Active.SequenceEqual(["media-access:sonarr", "media-down:bazarr"]), "Delivered media conditions must become active.");
+
+        // Still failing: no recovery. Bazarr reachable but inside a new failure streak: no recovery either.
+        var still = PipelineAlerts.Assess(health.Media, down, null, Now.AddMinutes(10));
+        Check(still.Recoveries.Length == 0, "No recovery while the condition persists.");
+
+        // Both recover: one-shot notices, delivered regardless of the 12 h throttle, then closed.
+        var healthy = Polling(Service("bazarr", Observation(IntegrationId.Bazarr)), Service("sonarr", Observation(IntegrationId.Sonarr)));
+        var later = Now.AddHours(1);
+        var recovered = PipelineAlerts.Assess(health.Media, healthy, View(("sonarr", "a", PipelineSeverity.Info, 1)), later);
+        Check(recovered.Recoveries.Select(n => n.Text).SequenceEqual(["Sonarr accepts the saved credentials again.", "Bazarr is returning usable data again."])
+            && recovered.Next.Active.Length == 2, "Recovery text/order is wrong: " + string.Join(" | ", recovered.Recoveries.Select(n => n.Text)));
+        var (h2, sent2) = HealthAlerts.Evaluate(new DeskState.Diagnostics([], [], null, null, Health: health), later, false, 0, false, [], [],
+            recovered.Conditions, recovered.Recoveries);
+        Check(sent2.Length == 2, "Recoveries must not be throttled.");
+        var closed = PipelineAlerts.Acknowledge(HealthAlerts.Acknowledge(h2 with { Media = recovered.Next }, sent2, later), recovered.Next, sent2);
+        Check(closed.Media!.Active.Length == 0 && !closed.LastSent.ContainsKey("media-access:sonarr")
+            && !closed.LastSent.Keys.Any(key => key.StartsWith("recovered:", StringComparison.Ordinal)),
+            "A delivered recovery must close the condition and reset its repeat timer.");
+        Check(PipelineAlerts.Assess(closed.Media, healthy, null, later.AddMinutes(10)).Recoveries.Length == 0, "A recovery is announced once.");
+
+        // Undelivered recovery stays pending and is offered again.
+        Check(PipelineAlerts.Assess(health.Media, healthy, null, later).Recoveries.Length == 2, "An undelivered recovery must be retried.");
+
+        // Downloads: recovery needs a complete read of every queue.
+        var stuck = new PipelineAlerts.Tracking(["media-downloads"], ["sonarr", "radarr"], [], Now);
+        Check(PipelineAlerts.Assess(stuck, healthy, View([], truncated: null, unavailable: "radarr"), later).Recoveries.Length == 0
+            && PipelineAlerts.Assess(stuck, healthy, View([], truncated: "sonarr", unavailable: null), later).Recoveries.Length == 0
+            && PipelineAlerts.Assess(stuck, healthy, null, later).Recoveries.Length == 0,
+            "Missing or partial queue reads are not evidence that downloads recovered.");
+        Check(PipelineAlerts.Assess(stuck, healthy, View(("sonarr", "x", PipelineSeverity.Problem, 0.5)), later).Recoveries.Single().Key
+            == "recovered:media-downloads", "A complete read without stuck downloads recovers media-downloads.");
+
+        // Indexers: needs fresh Prowlarr data showing zero.
+        var backoff = new PipelineAlerts.Tracking(["media-indexers"], [], [], null);
+        Check(PipelineAlerts.Assess(backoff, Polling(Service("prowlarr", Observation(IntegrationId.Prowlarr, backoff: 0, at: later.AddMinutes(-5)))), null, later)
+                .Recoveries.Single().Text == "No Prowlarr indexers are disabled any more."
+            && PipelineAlerts.Assess(backoff, Polling(Service("prowlarr", Observation(IntegrationId.Prowlarr, backoff: 0, at: later.AddHours(-3)))), null, later)
+                .Recoveries.Length == 0, "Indexer recovery needs fresh data.");
+
+        // A service removed from Media Management is forgotten silently.
+        var removed = PipelineAlerts.Assess(health.Media, Polling(Service("sonarr", Observation(IntegrationId.Sonarr))), null, later);
+        Check(removed.Recoveries.Single().Key == "recovered:media-access:sonarr" && removed.Next.Active.SequenceEqual(["media-access:sonarr"]),
+            "A removed service's condition must be dropped without a notice.");
+    }
+
+    private static void StateCompatibility()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        // State saved by the previous build has no "media" member.
+        var legacy = JsonSerializer.Deserialize<HealthAlerts.State>("""{"lastSent":{"storage":"2026-12-01T00:00:00+00:00"},"recentTranscodes":[],"tasks":[]}""", options)!;
+        Check(legacy.Media is null && legacy.LastSent.Count == 1, "Old saved alert state must still load.");
+        var state = legacy with { Media = new(["media-downloads"], ["sonarr"], ["sonarr:abc"], Now) };
+        var round = JsonSerializer.Deserialize<HealthAlerts.State>(JsonSerializer.Serialize(state, options), options)!;
+        Check(round.Media!.Active.SequenceEqual(["media-downloads"]) && round.Media.BaselineKeys.SequenceEqual(["sonarr:abc"]) && round.Media.BaselineAt == Now,
+            "Alert tracking must survive a save and load.");
     }
 
     private static void Throttling()

@@ -29,7 +29,12 @@ When Media Management is enabled, the Diagnostic Scan also checks Media Manageme
 - a service that rejected its saved credentials
 - a service with no usable data for 30 minutes
 - Prowlarr indexers temporarily disabled after failures (from an observation less than 2 hours old)
+- Prowlarr indexers averaging 30 seconds or more per query over the last day (from an observation less than 2 hours old)
 - downloads that have had problems for more than a day, with a count per stage
+
+**Existing backlog.** The first scan that reads a download queue records the downloads that already have problems as known, and does not alert on them. This happens when alerting starts, and again whenever Media Management or the webhook is turned off and on. Only downloads that get stuck later raise an alert. A known download that leaves the queue or stops having problems is forgotten, so if it fails again it counts as new. A truncated queue read never forgets anything.
+
+**Recoveries.** Once an alert has been delivered, the scan announces once when it clears: the service accepts its credentials or returns usable data again, no indexers are disabled or slow, or no downloads are stuck. A recovery needs positive evidence. For downloads that means a complete read of every queue; for Prowlarr it means data less than 2 hours old. A missing read never counts as a recovery. After a recovery, the same problem alerts straight away instead of waiting out the 12-hour repeat interval. If a service is removed from Media Management, its open alerts are dropped without a notice.
 
 The daily digest gains a Media section with each service's state and the download counts. It reads the services only when a digest is actually due. Discord messages contain service names and counts only, never release titles, Arr status text, URLs or credentials. The scan and digest reuse the Downloads view's one-minute cache. If Media Management cannot be read, they continue without it.
 

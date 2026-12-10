@@ -68,6 +68,9 @@ internal sealed class ProwlarrAdapter(IntegrationHttp http, TimeProvider? clock 
             : new("indexerStatus", CapabilityStatus.Degraded, metrics, "incomplete-indexer-status");
     }
 
+    // Mean response time per indexer (24 h) at or above which the slow-indexer alert counts it (Vivian, Q4).
+    internal const long SlowIndexerMs = 30_000;
+
     private static CapabilityObservation ReadStats(JsonElement root)
     {
         var rows = Property(root, "indexers");
@@ -84,8 +87,11 @@ internal sealed class ProwlarrAdapter(IntegrationHttp http, TimeProvider? clock 
         foreach (var (field, metric) in sums) AddSum(field, metric);
         var responseTimes = data.Select(row => Count(row, "averageResponseTime")).ToArray();
         if (responseTimes.Length > 0 && responseTimes.All(time => time is > 0))
+        {
             metrics.Add(new("slowestIndexerMeanResponseMs24h", responseTimes.Max()!.Value));
-        return metrics.Count == sums.Length + 1 || data.Length == 0
+            metrics.Add(new("indexersSlowerThanThreshold24h", responseTimes.Count(time => time >= SlowIndexerMs)));
+        }
+        return metrics.Count == sums.Length + 2 || data.Length == 0
             ? new("statistics", CapabilityStatus.Available, metrics)
             : new("statistics", CapabilityStatus.Degraded, metrics, "incomplete-indexer-statistics");
 

@@ -71,8 +71,11 @@ public sealed partial class ScheduledDiagnostics(
             // Media conditions only matter when they can be delivered; skip reading the Arr queues otherwise.
             var media = string.IsNullOrWhiteSpace(webhook) ? new MediaPipelineReader.Snapshot(null, null)
                 : await MediaPipelineReader.Read(services, cancellationToken);
+            var assessment = PipelineAlerts.Assess(state.Health?.Media, media.Polling, media.Pipeline, now);
             var (health, notices) = HealthAlerts.Evaluate(state, now, lowObservation, low.Length, mountObservation, signals,
-                HealthDigest.ReadTasks(taskManager), PipelineAlerts.Conditions(media.Polling, media.Pipeline, now));
+                HealthDigest.ReadTasks(taskManager), assessment.Conditions, assessment.Recoveries);
+            // The baseline is saved whether or not anything is delivered; active keys change only on delivery.
+            health = health with { Media = assessment.Next };
             var delivery = state.Discord;
             var sent = false;
             if (notices.Length > 0 && !string.IsNullOrWhiteSpace(webhook))
@@ -88,7 +91,8 @@ public sealed partial class ScheduledDiagnostics(
                     throw new InvalidOperationException("Discord diagnostic delivery failed.");
                 }
                 sent = true;
-                health = HealthAlerts.Acknowledge(health, notices, delivery.DeliveredAt!.Value);
+                health = PipelineAlerts.Acknowledge(HealthAlerts.Acknowledge(health, notices, delivery.DeliveredAt!.Value),
+                    health.Media ?? PipelineAlerts.Empty, notices);
             }
 
             var delivered = state.Delivered.Concat(signals.Select(signal => signal.Fingerprint)).Distinct().TakeLast(64).ToArray();
