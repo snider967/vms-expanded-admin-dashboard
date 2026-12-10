@@ -131,9 +131,54 @@ internal static class PipelineTests
             "Torrent fields must be bounded and unrequested torrents ignored.");
         Check(await lookup.Read(connection, ["nothing"], CancellationToken.None) is { Torrents.Count: 0, DiagnosticCode: null } && handler.Logins == 1,
             "No valid hash means no login or request.");
+        await LoginRationing();
+    }
+
+    // 0.8.1.1: the pipeline reuses a qBittorrent session and backs off after a rejected login, so repeated
+    // dashboard refreshes can never trip qBittorrent's failed-login ban (5 by default).
+    private static async Task LoginRationing()
+    {
+        var clock = new MovableClock();
+        var handler = new TorrentHandler();
+        var lookup = new TorrentLookup(new(new HttpClient(handler)), clock);
+        var connection = new IntegrationConnection(new("https://qbt.example/"), Authentication.Session, "admin", "qbt-secret");
+        for (var index = 0; index < 5; index++) await lookup.Read(connection, [HashA], CancellationToken.None);
+        Check(handler.Logins == 1 && handler.Reads == 5, "A working session must be reused: " + handler.Logins + " logins.");
+        clock.Now += TorrentLookup.SessionReuse;
+        await lookup.Read(connection, [HashA], CancellationToken.None);
+        Check(handler.Logins == 2, "The session is renewed after the reuse window.");
+
+        handler.ExpireNextRead = true;
+        var renewed = await lookup.Read(connection, [HashA], CancellationToken.None);
+        Check(renewed.DiagnosticCode is null && renewed.Torrents.Count == 1 && handler.Logins == 3,
+            "An expired reused session triggers exactly one new login and the read still succeeds.");
+
         handler.RejectLogin = true;
-        Check((await lookup.Read(connection, [HashA], CancellationToken.None)).DiagnosticCode == "authentication-failed",
+        clock.Now += TorrentLookup.SessionReuse;
+        Check((await lookup.Read(connection, [HashA], CancellationToken.None)).DiagnosticCode == "authentication-failed" && handler.Logins == 4,
             "A rejected qBittorrent login must be reported as an authentication failure.");
+        for (var index = 0; index < 20; index++)
+        {
+            clock.Now += TimeSpan.FromMinutes(1);
+            Check((await lookup.Read(connection, [HashA], CancellationToken.None)).DiagnosticCode == "authentication-failed", "Still refused.");
+        }
+        Check(handler.Logins == 4, "No further login during the back-off: " + handler.Logins);
+        var changed = new IntegrationConnection(new("https://qbt.example/"), Authentication.Session, "admin", "new-secret");
+        handler.RejectLogin = false;
+        Check((await lookup.Read(changed, [HashA], CancellationToken.None)).DiagnosticCode is null && handler.Logins == 5,
+            "Changed credentials may log in straight away.");
+        handler.RejectLogin = true;
+        var old = new TorrentLookup(new(new HttpClient(handler)), clock);
+        await old.Read(connection, [HashA], CancellationToken.None);
+        clock.Now += TorrentLookup.RejectionBackoff;
+        await old.Read(connection, [HashA], CancellationToken.None);
+        Check(handler.Logins == 7, "After the back-off one new attempt is allowed.");
+    }
+
+    private sealed class MovableClock : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = new(2026, 12, 9, 22, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private static async Task ServiceCachingAndGating()
@@ -265,6 +310,7 @@ internal static class PipelineTests
         internal int Logins { get; private set; }
         internal int Reads { get; private set; }
         internal bool RejectLogin { get; set; }
+        internal bool ExpireNextRead { get; set; }
         internal HashSet<string> RequestedHashes { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
@@ -283,6 +329,11 @@ internal static class PipelineTests
             }
             Check(request.Method == HttpMethod.Get && uri.AbsolutePath == "/api/v2/torrents/info"
                 && request.Headers.GetValues("Cookie").Single() == "SID=fixture-session", "Torrent reads must be authenticated GETs.");
+            if (ExpireNextRead)
+            {
+                ExpireNextRead = false;
+                return new HttpResponseMessage(HttpStatusCode.Forbidden);
+            }
             Reads++;
             var requested = Uri.UnescapeDataString(uri.Query["?hashes=".Length..]).Split('|');
             Check(requested.Length <= TorrentLookup.HashesPerRequest, "Too many hashes in one request.");

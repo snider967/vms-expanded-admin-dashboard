@@ -151,6 +151,7 @@ internal static class GuardedActionsTests
             await inFlight;
 
             await ImportAndRequests(temp, clock);
+            await ParallelTitles();
 
             Console.WriteLine("Guarded actions: default off, preview-only, user-bound single-use expiring tokens, exact Sonarr/Radarr/qBittorrent requests, start→resume fallback, invalidation, failures, rate limit, audit-before-act, rejection-respecting import and Seerr approve/decline passed.");
         }
@@ -271,6 +272,41 @@ internal static class GuardedActionsTests
         var fresh = new GuardedActions(temp.FullName, pipeline, http, clock);
         Check((await fresh.Requests.ReadPending(CancellationToken.None)).Requests[0].Title == "Movie (TMDB 603)",
             "A failed title lookup must fall back to the TMDB id.");
+    }
+
+    // 0.8.1.1: title lookups run at most SeerrRequests.TitleLookups at a time and keep Seerr's order.
+    private static async Task ParallelTitles()
+    {
+        var handler = new SlowSeerr();
+        var requests = new SeerrRequests(() => new IntegrationConnection(new("https://seerr.example/"), Authentication.ApiKey, null, "k"),
+            new IntegrationHttp(new HttpClient(handler)));
+        var view = await requests.ReadPending(CancellationToken.None);
+        Check(view.Requests.Length == 12 && view.Requests.Select(request => request.Id).SequenceEqual(Enumerable.Range(1, 12))
+            && view.Requests.All(request => request.Title == "Movie " + (request.Id + 100)),
+            "Titles must stay in Seerr's order: " + string.Join(",", view.Requests.Select(request => request.Title)));
+        Check(handler.MaxConcurrent is > 1 and <= 4 && SeerrRequests.TitleLookups == 4, "Title lookups ran " + handler.MaxConcurrent + " at a time.");
+    }
+
+    private sealed class SlowSeerr : HttpMessageHandler
+    {
+        private int _current;
+        internal int MaxConcurrent { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v1/request")
+            {
+                var rows = string.Join(",", Enumerable.Range(1, 12).Select(id => $$"""{"id":{{id}},"status":1,"type":"movie","media":{"tmdbId":{{id + 100}}} }"""));
+                return new(HttpStatusCode.OK) { Content = new StringContent($$"""{"pageInfo":{"results":12},"results":[{{rows}}]}""", Encoding.UTF8, "application/json") };
+            }
+            var now = Interlocked.Increment(ref _current);
+            lock (this) MaxConcurrent = Math.Max(MaxConcurrent, now);
+            await Task.Delay(40, cancellationToken);
+            Interlocked.Decrement(ref _current);
+            var tmdb = path["/api/v1/movie/".Length..];
+            return new(HttpStatusCode.OK) { Content = new StringContent($$"""{"title":"Movie {{tmdb}}"}""", Encoding.UTF8, "application/json") };
+        }
     }
 
     private static void Check(bool ok, string message)

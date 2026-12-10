@@ -378,7 +378,7 @@ test("Media Management UI uses the saved cache and clears secret inputs after lo
     await listeners.get("pipeline-reload:click")();
     assert.ok(calls.some(call => /\/Status$/.test(call.url)), "Refresh reads the saved status");
     assert.ok(calls.every(call => call.method === "GET" || call.payload), "Refresh only reads");
-    assert.match(field("pipeline-jellyfin").textContent, /1 active streams/);
+    assert.match(field("pipeline-jellyfin").textContent, /1 active stream ·/);
     assert.equal(calls.filter(call => call.method === "POST").length, 0);
 
     field("pipeline-secret").value = "synthetic-replacement";
@@ -854,4 +854,61 @@ test("Media Management markup uses the dashboard's own building blocks", () => {
     assert.match(html, /data-desk="overview-media" hidden/);
     const settings = html.slice(html.indexOf('data-desk="pipeline-config"'), html.indexOf('data-desk="actions-audit"'));
     assert.ok(!/<button type="(button|submit)">/.test(settings), "settings buttons use Jellyfin's raised style");
+});
+
+test("0.8.1.1 review fixes: Overview reuse and single flight, waiting tone, error wording, plurals", async () => {
+    const dom = fakeDom();
+    const calls = [];
+    let pipelineFails = null;
+    const fresh = () => ({ ...pipelineView(), generatedAt: new Date().toISOString() });
+    let release;
+    let gate = null;
+    const harness = mediaHarness(dom, async url => {
+        calls.push(url.replace("RemoteAdminDesk/MediaManagement/", ""));
+        if (gate) await gate;
+        if (url.endsWith("/Status")) return statusView();
+        if (pipelineFails) throw Object.assign(new Error("HTTP " + pipelineFails), { status: pipelineFails });
+        return fresh();
+    });
+    vm.runInNewContext(isolatedMedia(), harness);
+    await vm.runInNewContext("loadMediaOverview()", harness);
+    assert.deepEqual(calls, ["Status", "Pipeline"]);
+    calls.length = 0;
+    await vm.runInNewContext("loadMediaOverview(true)", harness);
+    assert.deepEqual(calls, ["Status"], "the 60 s timer reuses a downloads view under five minutes old");
+    calls.length = 0;
+    await vm.runInNewContext("loadMediaOverview()", harness);
+    assert.deepEqual(calls, ["Status", "Pipeline"], "an explicit refresh reads the downloads again");
+
+    calls.length = 0;
+    gate = new Promise(resolve => { release = resolve; });
+    const first = vm.runInNewContext("loadMediaOverview()", harness);
+    await vm.runInNewContext("loadMediaOverview()", harness);
+    assert.deepEqual(calls, ["Status", "Pipeline"], "a second load while one runs starts nothing");
+    release();
+    await first;
+    gate = null;
+
+    pipelineFails = 409;
+    await vm.runInNewContext("loadMediaOverview()", harness);
+    assert.match(dom.field("overview-media-status").textContent, /· Downloads need Sonarr or Radarr$/);
+    assert.equal(dom.field("overview-media-stages").children[0].textContent, "Enable Sonarr or Radarr to see downloads.");
+    pipelineFails = 500;
+    await vm.runInNewContext("loadMediaOverview()", harness);
+    assert.match(dom.field("overview-media-status").textContent, /· Downloads could not be read right now$/);
+    assert.equal(dom.field("overview-media-stages").children[0].textContent, "Downloads could not be read right now.");
+
+    // A service waiting for its first check makes the tile amber, not red.
+    const waiting = statusView();
+    waiting.services = waiting.services.filter(service => service.id !== "bazarr");
+    waiting.services.push({ id: "radarr", state: "waiting", latest: null });
+    const tiles = vm.runInNewContext("mediaTiles(summarizeMedia(" + JSON.stringify(waiting) + ", null))", harness);
+    assert.equal(tiles[0].value, "3/4");
+    assert.equal(tiles[0].tone, "warning");
+    const broken = vm.runInNewContext("mediaTiles(summarizeMedia(" + JSON.stringify(statusView()) + ", null))", harness);
+    assert.equal(broken[0].tone, "critical");
+
+    vm.runInNewContext("renderPipeline(" + JSON.stringify(statusView()) + ")", harness);
+    assert.equal(dom.field("pipeline-jellyfin").textContent, "Jellyfin · 1 active stream · 0 transcodes · sampled");
+    assert.match(html, /\.rad-service > summary \.rad-note::after \{ content: " · Details ▾"/, "collapsed cards show they can be opened");
 });

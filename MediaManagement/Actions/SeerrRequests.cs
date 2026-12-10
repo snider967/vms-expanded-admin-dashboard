@@ -21,6 +21,7 @@ internal sealed class SeerrRequests(Func<IntegrationConnection?> connection, Int
     private const int ListLimit = 1024 * 1024;
     private const int DetailLimit = 512 * 1024;
     private const int MaximumCachedTitles = 500;
+    internal const int TitleLookups = 4;
     private readonly ConcurrentDictionary<string, (string Title, int? Year)> _titles = new(StringComparer.Ordinal);
 
     internal async Task<RequestsView> ReadPending(CancellationToken cancellationToken)
@@ -43,14 +44,19 @@ internal sealed class SeerrRequests(Func<IntegrationConnection?> connection, Int
             if (Property(root, "results") is not { ValueKind: JsonValueKind.Array } results
                 || Count(Property(root, "pageInfo"), "results") is not { } total)
                 return new("unavailable", "invalid-response", 0, []);
-            var requests = new List<PendingRequest>();
-            foreach (var row in results.EnumerateArray().Take(Take))
+            // Seerr applies the filter, but a request that is not pending must never be offered for approval.
+            var pending = results.EnumerateArray().Take(Take)
+                .Where(row => Count(row, "status") == PendingStatus).Select(Parse).OfType<PendingRequest>().ToArray();
+            // Title lookups go through Seerr to TMDB; run a few at a time so a cold cache stays well inside
+            // the page's wait, and keep Seerr's order.
+            using var limit = new SemaphoreSlim(TitleLookups);
+            var requests = await Task.WhenAll(pending.Select(async request =>
             {
-                // Seerr applies the filter, but a request that is not pending must never be offered for approval.
-                if (Parse(row) is { } parsed && Count(row, "status") == PendingStatus)
-                    requests.Add(await WithTitle(seerr, parsed, cancellationToken));
-            }
-            return new("read", null, total, requests.ToArray());
+                await limit.WaitAsync(cancellationToken);
+                try { return await WithTitle(seerr, request, cancellationToken); }
+                finally { limit.Release(); }
+            }));
+            return new("read", null, total, requests);
         }
     }
 

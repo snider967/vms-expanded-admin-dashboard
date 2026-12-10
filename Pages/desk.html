@@ -163,6 +163,8 @@
         #remoteAdminDesk .rad-service-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
         #remoteAdminDesk .rad-service-name { font-weight: 650; font-size: 1.05rem; }
         #remoteAdminDesk .rad-service[open] > summary { margin-bottom: .6rem; }
+        #remoteAdminDesk .rad-service > summary .rad-note::after { content: " · Details ▾"; color: var(--rad-accent); }
+        #remoteAdminDesk .rad-service[open] > summary .rad-note::after { content: " · Hide ▴"; }
         #remoteAdminDesk .rad-service-body .rad-data { margin-top: .4rem; }
         #remoteAdminDesk .rad-toolbar { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin: .75rem 0 .2rem; }
         #remoteAdminDesk .rad-toolbar label { display: inline-flex; align-items: center; gap: .4rem; font-size: .9em; }
@@ -2084,6 +2086,7 @@ const DeskAnalysis = (() => {
         function summarizeMedia(statusView, pipelineView) {
             const services = statusView?.services || [];
             const working = services.filter(service => service.latest && serviceTone(service) !== "critical").length;
+            const critical = services.filter(service => serviceTone(service) === "critical").length;
             const seerr = services.find(service => service.id === "seerr");
             const pending = seerr ? metricValue(seerr.latest?.access === "authenticated" ? seerr.latest : seerr.lastUsable, "requests", "pendingRequests") : null;
             const downloads = pipelineView?.downloads || [];
@@ -2096,7 +2099,7 @@ const DeskAnalysis = (() => {
                 stages.set(download.stage, entry);
             }
             return {
-                services: services.length, working, pending,
+                services: services.length, working, critical, pending,
                 downloads: pipelineView ? downloads.length : null,
                 problems: pipelineView ? downloads.filter(download => download.severity === "problem").length : null,
                 attention: pipelineView ? downloads.filter(download => download.severity === "attention").length : null,
@@ -2107,7 +2110,8 @@ const DeskAnalysis = (() => {
         function mediaTiles(summary) {
             return [
                 { value: summary.services ? summary.working + "/" + summary.services : "—", label: "Services working",
-                    tone: !summary.services ? null : summary.working < summary.services ? "critical" : "ok" },
+                    // Red only for a broken service; a service still waiting for its first check is amber.
+                    tone: !summary.services ? null : summary.critical ? "critical" : summary.working < summary.services ? "warning" : "ok" },
                 { value: summary.problems ?? "—", label: "Downloads with problems", tone: summary.problems ? "critical" : summary.problems === 0 ? "ok" : null },
                 { value: summary.attention ?? "—", label: "Need attention", tone: summary.attention ? "warning" : null },
                 { value: summary.pending ?? "—", label: "Pending requests", tone: summary.pending ? "warning" : null }
@@ -2150,8 +2154,8 @@ const DeskAnalysis = (() => {
                     : "Enable a service in Integration settings to see its observations.")
                     + (view.persistenceAvailable === false && count ? " · Snapshot persistence unavailable" : ""));
             const playback = report?.playback;
-            status("pipeline-jellyfin", playback ? "Jellyfin · " + playback.active + " active streams · " + playback.transcodes
-                + " transcodes · " + formatDate(playback.sampledAt) : "");
+            status("pipeline-jellyfin", playback ? "Jellyfin · " + playback.active + " active stream" + (playback.active === 1 ? "" : "s")
+                + " · " + playback.transcodes + " transcode" + (playback.transcodes === 1 ? "" : "s") + " · " + formatDate(playback.sampledAt) : "");
             refreshMediaTiles();
             const output = field("pipeline-services");
             const open = new Set([...output.querySelectorAll("details[open]")].map(item => item.dataset.service));
@@ -2240,40 +2244,55 @@ const DeskAnalysis = (() => {
             output.replaceChildren(content);
         }
 
-        // Overview tab: a compact Media Management summary while the feature is enabled.
-        async function loadMediaOverview() {
+        // Overview tab: a compact Media Management summary while the feature is enabled. The 60-second
+        // Overview timer reuses a downloads view up to five minutes old, so an open Overview does not
+        // re-read the Arr queues (and log in to qBittorrent) every minute.
+        const overviewPipelineReuse = 5 * 60_000;
+        let overviewMediaBusy = false;
+        async function loadMediaOverview(fromTimer = false) {
             const section = field("overview-media");
             if (pipelineTab.hidden) {
                 section.hidden = true;
                 return;
             }
-            section.hidden = false;
-            const navigation = signal;
-            let statusView = null, pipelineView = null;
+            if (overviewMediaBusy) return;
+            overviewMediaBusy = true;
             try {
-                [statusView, pipelineView] = await Promise.all([
-                    read(pipelinePath + "Status", undefined, 256 * 1024),
-                    read(pipelinePath + "Pipeline", undefined, 4 * 1024 * 1024, undefined, "GET", 100_000).catch(() => null)
-                ]);
-            } catch (error) {
-                if (!navigation.aborted) status("overview-media-status", "Media Management could not be read. " + problem(error));
-                return;
+                section.hidden = false;
+                const navigation = signal;
+                const reuse = fromTimer && pipelineDownloads
+                    && Date.now() - Date.parse(pipelineDownloads.generatedAt) < overviewPipelineReuse;
+                let statusView, pipelineView, pipelineProblem = null;
+                try {
+                    [statusView, pipelineView] = await Promise.all([
+                        read(pipelinePath + "Status", undefined, 256 * 1024),
+                        reuse ? pipelineDownloads : read(pipelinePath + "Pipeline", undefined, 4 * 1024 * 1024, undefined, "GET", 100_000)
+                            .catch(error => { pipelineProblem = error.status === 409 ? "not-configured" : "unavailable"; return null; })
+                    ]);
+                } catch (error) {
+                    if (!navigation.aborted) status("overview-media-status", "Media Management could not be read. " + problem(error));
+                    return;
+                }
+                if (navigation.aborted) return;
+                mediaStatus = statusView;
+                if (pipelineView) pipelineDownloads = pipelineView;
+                const summary = summarizeMedia(statusView, pipelineView);
+                renderTiles("overview-media-metrics", mediaTiles(summary));
+                status("overview-media-status", [summary.services ? summary.working + " of " + summary.services + " services working" : "No services enabled yet",
+                    pipelineView ? numberText(summary.downloads) + " downloads in the queues · checked " + since(pipelineView.generatedAt)
+                        : pipelineProblem === "not-configured" ? "Downloads need Sonarr or Radarr" : "Downloads could not be read right now"].join(" · "));
+                setList("overview-media-services", statusView.services.map(service =>
+                    headedRow(serviceNames[service.id] || service.id, serviceTone(service), toneLabel(service),
+                        serviceTone(service) === "critical" || !service.latest ? serviceHeadline(service) : serviceFacts(service))));
+                const stages = stageChart(summary, "Red: problems · amber: needs attention");
+                const empty = document.createElement("p");
+                empty.className = "rad-muted";
+                empty.textContent = pipelineView ? "No downloads need attention."
+                    : pipelineProblem === "not-configured" ? "Enable Sonarr or Radarr to see downloads." : "Downloads could not be read right now.";
+                field("overview-media-stages").replaceChildren(stages || empty);
+            } finally {
+                overviewMediaBusy = false;
             }
-            if (navigation.aborted) return;
-            mediaStatus = statusView;
-            if (pipelineView) pipelineDownloads = pipelineView;
-            const summary = summarizeMedia(statusView, pipelineView);
-            renderTiles("overview-media-metrics", mediaTiles(summary));
-            status("overview-media-status", [summary.services ? summary.working + " of " + summary.services + " services working" : "No services enabled yet",
-                pipelineView ? numberText(summary.downloads) + " downloads in the queues · checked " + since(pipelineView.generatedAt) : "Downloads not available"].join(" · "));
-            setList("overview-media-services", statusView.services.map(service =>
-                headedRow(serviceNames[service.id] || service.id, serviceTone(service), toneLabel(service),
-                    serviceTone(service) === "critical" || !service.latest ? serviceHeadline(service) : serviceFacts(service))));
-            const stages = stageChart(summary, "Red: problems · amber: needs attention");
-            const empty = document.createElement("p");
-            empty.className = "rad-muted";
-            empty.textContent = pipelineView ? "No downloads need attention." : "Enable Sonarr or Radarr to see downloads.";
-            field("overview-media-stages").replaceChildren(stages || empty);
         }
 
         // Media Management tab: everything loads once when the tab opens; each part fails on its own.
@@ -2830,7 +2849,7 @@ const DeskAnalysis = (() => {
                         if (!overviewVisible() || busy) return;
                         try {
                             await restoreDashboard();
-                            await loadMediaOverview();
+                            await loadMediaOverview(true);
                         } catch { /* keep the previous charts if the refresh is unavailable */ }
                     }, 60_000);
                 }

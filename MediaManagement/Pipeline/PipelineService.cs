@@ -23,7 +23,7 @@ internal sealed class PipelineService
     {
         _settings = new(dataPath);
         _queues = new(http);
-        _torrents = new(http);
+        _torrents = new(http, clock);
         _clock = clock;
     }
 
