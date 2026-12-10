@@ -1,17 +1,19 @@
 namespace Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools;
 
-// Status of this server's own helper jobs, read from files they already write. Re-reads only when the
-// file changes. Other helpers (config backup, qBittorrent rotation, container watchdog) keep their
-// state in root-only or user-home locations the jellyfin account cannot read, so they are not shown.
-internal sealed class LocalToolsService(TimeProvider clock, Func<string>? coveragePath = null)
+// Status of this server's own helper jobs: the SRT coverage audit (re-read only when the file changes) and
+// the small per-helper status files (HelperStatus) once the helpers write them.
+internal sealed class LocalToolsService(TimeProvider clock, Func<string>? coveragePath = null, Func<string>? helperDirectory = null)
 {
+    private readonly Func<string> _helperDirectory = helperDirectory ?? HelperStatus.ConfiguredDirectory;
     private readonly object _gate = new();
     private readonly Func<string> _coveragePath = coveragePath ?? SubtitleCoverage.ConfiguredPath;
     private (string Path, DateTime Modified, long Length, SubtitleCoverageView View)? _coverage;
 
-    internal sealed record View(SubtitleCoverageView SubtitleCoverage);
+    internal sealed record View(SubtitleCoverageView SubtitleCoverage, HelperStatusView[] Helpers);
 
-    internal View Read()
+    internal View Read() => new(ReadCoverage(), HelperStatus.Read(_helperDirectory(), clock.GetUtcNow()));
+
+    private SubtitleCoverageView ReadCoverage()
     {
         var path = _coveragePath();
         var now = clock.GetUtcNow();
@@ -23,18 +25,18 @@ internal sealed class LocalToolsService(TimeProvider clock, Func<string>? covera
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return new(SubtitleCoverage.Read(path, now));
+            return SubtitleCoverage.Read(path, now);
         }
         lock (_gate)
         {
             if (file.Exists && _coverage is { } cached && cached.Path == path && cached.Modified == file.LastWriteTimeUtc
                 && cached.Length == file.Length)
-                return new(cached.View with { Stale = cached.View.GeneratedAt is { } at && now - at > SubtitleCoverage.StaleAfter });
+                return cached.View with { Stale = cached.View.GeneratedAt is { } at && now - at > SubtitleCoverage.StaleAfter };
         }
         var view = SubtitleCoverage.Read(path, now);
         if (view.Status == "read")
             lock (_gate) _coverage = (path, file.LastWriteTimeUtc, file.Length, view);
-        return new(view);
+        return view;
     }
 
     internal static string? DigestLine(SubtitleCoverageView coverage) =>

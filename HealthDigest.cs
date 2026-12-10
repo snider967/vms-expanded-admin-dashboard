@@ -26,10 +26,15 @@ public sealed class ScheduledHealthDigest(IApplicationPaths paths, ITaskManager 
             {
                 var media = await MediaPipelineReader.Read(services, token);
                 var lines = PipelineAlerts.DigestLines(media.Polling, media.Pipeline, DateTimeOffset.UtcNow);
-                var coverage = services?.GetService(typeof(Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.LocalToolsService))
-                    is Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.LocalToolsService tools
-                    ? Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.LocalToolsService.DigestLine(tools.Read().SubtitleCoverage) : null;
-                return coverage is null ? lines : [.. lines, coverage];
+                if (services?.GetService(typeof(Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.LocalToolsService))
+                    is not Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.LocalToolsService tools) return lines;
+                var local = tools.Read();
+                string?[] extra =
+                [
+                    Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.LocalToolsService.DigestLine(local.SubtitleCoverage),
+                    Jellyfin.Plugin.RemoteAdminDesk.MediaManagement.LocalTools.HelperStatus.DigestLine(local.Helpers)
+                ];
+                return [.. lines, .. extra.OfType<string>()];
             });
             progress.Report(100);
         }

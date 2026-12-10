@@ -72,13 +72,59 @@ internal static class LocalToolsTests
                 "Digest line: " + LocalToolsService.DigestLine(cached));
             Check(LocalToolsService.DigestLine(SubtitleCoverage.Read(Path.Combine(temp.FullName, "missing.json"), Now)) is null,
                 "No digest line without a readable audit.");
-            Console.WriteLine("Subtitle coverage streaming summary (multi-MB, oversized token), bounds, failure modes, cache and digest line passed.");
+            Helpers(temp);
+            Console.WriteLine("Subtitle coverage streaming summary (multi-MB, oversized token), bounds, failure modes, cache and digest line; helper status files (schema, staleness, bounds, unknown files) passed.");
         }
         finally
         {
             foreach (var file in temp.GetFiles()) File.SetUnixFileMode(file.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             temp.Delete(recursive: true);
         }
+    }
+
+    private static void Helpers(DirectoryInfo temp)
+    {
+        if (OperatingSystem.IsWindows()) return; // Unix file modes.
+        var missing = HelperStatus.Read(Path.Combine(temp.FullName, "absent"), Now);
+        Check(missing.Length == 4 && missing.All(helper => helper is { Status: "unavailable", DiagnosticCode: "not-set-up" }),
+            "Without the status directory every helper is 'not set up'.");
+        var directory = temp.CreateSubdirectory("status").FullName;
+        string Write(string id, string json) { File.WriteAllText(Path.Combine(directory, id + ".json"), json); return id; }
+        Write("config-backup", $$"""{"schema":1,"helper":"config-backup","updated_at":"{{Now.AddHours(-3):O}}","outcome":"ok","last_success_at":"{{Now.AddHours(-3):O}}","expected_interval_minutes":1440,"code":null,"counts":{"archives":7,"bad key!":1,"neg":-2,"text":"x","path":"/root/secret"} }""");
+        Write("srt-acquisition", $$"""{"schema":1,"helper":"srt-acquisition","updated_at":"{{Now.AddHours(-13):O}}","outcome":"failed","expected_interval_minutes":360,"code":"provider-timeout","counts":{"submitted":0} }""");
+        Write("queue-rotation", $$"""{"schema":2,"helper":"queue-rotation","updated_at":"{{Now:O}}","outcome":"ok"}""");
+        Write("container-watchdog", $$"""{"schema":1,"helper":"config-backup","updated_at":"{{Now:O}}","outcome":"ok"}""");
+        Write("evil", """{"schema":1,"helper":"evil","updated_at":"2026-12-09T00:00:00Z","outcome":"ok"}""");
+        var helpers = HelperStatus.Read(directory, Now);
+        Check(helpers.Select(helper => helper.Helper).SequenceEqual(["config-backup", "srt-acquisition", "queue-rotation", "container-watchdog"]),
+            "Only known helpers are read.");
+        Check(helpers[0] is { Status: "read", Outcome: "ok", Stale: false, DiagnosticCode: null } && helpers[0].Counts.Count == 1
+            && helpers[0].Counts["archives"] == 7, "Counts must be non-negative integers with safe keys: " + string.Join(",", helpers[0].Counts.Keys));
+        Check(helpers[1] is { Status: "read", Outcome: "failed", Stale: true, DiagnosticCode: "provider-timeout", LastSuccessAt: null },
+            "Stale after two missed intervals; code kept.");
+        Check(helpers[2].DiagnosticCode == "invalid-response" && helpers[3].DiagnosticCode == "invalid-response",
+            "Unknown schema or a mismatched helper name must be rejected.");
+        Check(!JsonSerializer.Serialize(helpers).Contains("/root/secret"), "Helper text must not leak.");
+
+        Write("queue-rotation", "{" + new string(' ', HelperStatus.FileLimit) + "}");
+        Write("container-watchdog", $$"""{"schema":1,"helper":"container-watchdog","updated_at":"{{Now.AddHours(1):O}}","outcome":"running"}""");
+        helpers = HelperStatus.Read(directory, Now);
+        Check(helpers[2].DiagnosticCode == "response-limit" && helpers[3] is { Outcome: "running", Stale: true },
+            "Oversized files are refused; a timestamp far in the future is stale.");
+        Write("queue-rotation", $$"""{"schema":1,"helper":"queue-rotation","updated_at":"{{Now:O}}","outcome":"exploded"}""");
+        Check(HelperStatus.Read(directory, Now)[2].DiagnosticCode == "invalid-response", "Unknown outcomes are refused.");
+        if (Environment.UserName != "root")
+        {
+            File.SetUnixFileMode(Path.Combine(directory, "config-backup.json"), UnixFileMode.None);
+            Check(HelperStatus.Read(directory, Now)[0].DiagnosticCode == "permission-denied", "Unreadable file.");
+            File.SetUnixFileMode(Path.Combine(directory, "config-backup.json"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        Check(HelperStatus.DigestLine(HelperStatus.Read(directory, Now)) == "Helpers: Config backup OK · SRT acquisition failed (stale) · Container watchdog running (stale)",
+            "Helper digest line: " + HelperStatus.DigestLine(HelperStatus.Read(directory, Now)));
+        Check(HelperStatus.DigestLine(missing) is null, "No digest line without status files.");
+        Check(new LocalToolsService(new Clock(), () => Path.Combine(temp.FullName, "missing.json"), () => directory).Read().Helpers.Length == 4,
+            "The service includes helper status.");
+        foreach (var file in Directory.GetFiles(directory)) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     private static string Coverage(DateTimeOffset generated, int records, bool hugeString)

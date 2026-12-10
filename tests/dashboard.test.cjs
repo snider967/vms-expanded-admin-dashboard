@@ -609,6 +609,24 @@ test("Subtitle coverage shows audit counts, staleness and plain-language unavail
     await listeners.get("coverage-load:click")();
     assert.equal(field("coverage-summary").textContent, "Jellyfin cannot read the coverage file.");
     assert.equal(field("coverage-counts").children.length, 0);
+
+    // Helper status files (Q11): text-only rows, outcome severity, plain-language unavailability.
+    const hour = new Date(Date.now() - 2 * 3600e3).toISOString();
+    response = { subtitleCoverage: { status: "unavailable", diagnosticCode: "not-found", statusCounts: {} }, helpers: [
+        { helper: "config-backup", label: "Config backup", status: "read", outcome: "ok", updatedAt: hour, stale: false, counts: { archives: 7 } },
+        { helper: "srt-acquisition", label: "SRT acquisition", status: "read", outcome: "failed", updatedAt: hour, lastSuccessAt: hour, stale: true,
+            diagnosticCode: "provider-timeout", counts: { submitted: 0, "<b>x</b>": 1 } },
+        { helper: "queue-rotation", label: "qBittorrent queue rotation", status: "unavailable", diagnosticCode: "not-set-up", counts: {} }
+    ] };
+    await listeners.get("coverage-load:click")();
+    const helpers = field("helpers-list").children;
+    assert.equal(helpers[0].children[0].textContent, "Config backup · OK | updated 2 h old · Archives 7");
+    assert.equal(helpers[0].dataset.severity, "info");
+    assert.match(helpers[1].children[0].textContent, /^SRT acquisition · Failed \(stale\) \| updated 2 h old · last success 2 h old · Provider timeout · Submitted 0 · <b>x<\/b> 1$/);
+    assert.equal(helpers[1].dataset.severity, "problem");
+    assert.equal(helpers[2].children[0].textContent, "qBittorrent queue rotation | status files not set up yet");
+    const renderer = script.slice(script.indexOf("function renderHelpers"), script.indexOf("async function loadPipeline"));
+    assert.ok(!renderer.includes("innerHTML"), "helper rows must be rendered as text");
 });
 
 test("Requests list pending Seerr requests as text, offer Approve/Decline only when enabled, and Retry import explains rejections", async () => {

@@ -331,12 +331,15 @@
                 </section>
                 <section class="rad-card rad-section-head">
                     <div class="rad-top">
-                        <h2>Subtitle coverage</h2>
-                        <button type="button" data-desk="coverage-load">Read coverage</button>
+                        <h2>Local helper jobs</h2>
+                        <button type="button" data-desk="coverage-load">Read helper status</button>
                     </div>
                     <p class="rad-muted">Summary from this server's SRT coverage audit job. Counts only. Candidate status does not confirm dialogue, language accuracy or sync.</p>
                     <p data-desk="coverage-summary" role="status"></p>
                     <ul class="rad-list" data-desk="coverage-counts"></ul>
+                    <h3>Helper jobs</h3>
+                    <p class="rad-muted">From small status files the helpers write (counts only). The plugin never runs them.</p>
+                    <ul class="rad-list" data-desk="helpers-list"></ul>
                 </section>
             </div>
             <div id="rad-panel-settings" role="tabpanel" aria-labelledby="rad-tab-settings" tabindex="0" data-rad-panel="settings" hidden>
@@ -2183,6 +2186,34 @@ const DeskAnalysis = (() => {
                 }));
         }
 
+        const helperOutcomes = { ok: "OK", warning: "Warning", failed: "Failed", running: "Running" };
+        const helperProblems = { "not-set-up": "status files not set up yet", "not-found": "no status file yet",
+            "permission-denied": "status file not readable by Jellyfin", "invalid-response": "status file not recognized",
+            "response-limit": "status file too large", "read-failed": "status file could not be read" };
+
+        function renderHelpers(helpers) {
+            if (!helpers?.length) {
+                field("helpers-list").replaceChildren();
+                return;
+            }
+            const now = Date.now();
+            field("helpers-list").replaceChildren(...helpers.map(helper => {
+                const item = document.createElement("li");
+                if (helper.status !== "read") {
+                    item.append(row(helper.label, helperProblems[helper.diagnosticCode] || "unavailable"));
+                    return item;
+                }
+                item.dataset.severity = helper.outcome === "failed" ? "problem" : helper.outcome === "warning" || helper.stale ? "attention" : "info";
+                item.append(row(helper.label + " · " + (helperOutcomes[helper.outcome] || helper.outcome) + (helper.stale ? " (stale)" : ""), [
+                    "updated " + ageText(helper.updatedAt, now),
+                    helper.lastSuccessAt && helper.outcome !== "ok" ? "last success " + ageText(helper.lastSuccessAt, now) : null,
+                    helper.diagnosticCode ? pipelineLabel(helper.diagnosticCode) : null,
+                    ...Object.entries(helper.counts || {}).map(([name, count]) => pipelineLabel(name) + " " + numberFormat.format(count))
+                ].filter(Boolean).join(" · ")));
+                return item;
+            }));
+        }
+
         async function loadPipeline() {
             renderPipeline(await read(pipelinePath + "Status", undefined, 256 * 1024));
         }
@@ -2240,8 +2271,11 @@ const DeskAnalysis = (() => {
         field("downloads-load").addEventListener("click", () => runPipeline("downloads-summary", () => loadDownloads(Boolean(pipelineDownloads))));
         field("downloads-all").addEventListener("change", () => renderDownloads(pipelineDownloads));
         field("requests-load").addEventListener("click", () => runPipeline("requests-summary", loadRequests));
-        field("coverage-load").addEventListener("click", () => runPipeline("coverage-summary", async () =>
-            renderCoverage(await read(pipelinePath + "LocalTools", undefined, 16 * 1024))));
+        field("coverage-load").addEventListener("click", () => runPipeline("coverage-summary", async () => {
+            const tools = await read(pipelinePath + "LocalTools", undefined, 128 * 1024);
+            renderCoverage(tools);
+            renderHelpers(tools.helpers);
+        }));
         field("actions-form").addEventListener("submit", event => {
             event.preventDefault();
             void runPipeline("actions-status", async () => {

@@ -57,9 +57,18 @@ Enabled download actions appear as buttons on matching downloads in **Downloads*
 
 No action deletes, removes or blocklists anything.
 
-### Subtitle coverage (local audit)
+### Local helper jobs
 
-**Media Management → Subtitle coverage → Read coverage** summarizes the server's own SRT coverage audit, which `jellyfin-srt-audit.service` writes to `/var/lib/jellyfin-srt-audit/coverage.json`. Set `RAD_SRT_COVERAGE_PATH` to an absolute path to read a different file. The summary shows files discovered, how many have an external or embedded SRT candidate, the audit's status counts, and when it ran. It is marked stale after 13 hours. The file is streamed and its per-file records are skipped, so no paths or titles are returned. It is re-read only when the file changes. When readable, the daily digest adds one Subtitles line. Other local helpers (configuration backup, qBittorrent rotation, container watchdog) keep their state in places the jellyfin account cannot read, so they are not shown.
+**Media Management → Local helper jobs → Read helper status** summarizes the server's own SRT coverage audit, which `jellyfin-srt-audit.service` writes to `/var/lib/jellyfin-srt-audit/coverage.json`. Set `RAD_SRT_COVERAGE_PATH` to an absolute path to read a different file. The summary shows files discovered, how many have an external or embedded SRT candidate, the audit's status counts, and when it ran. It is marked stale after 13 hours. The file is streamed and its per-file records are skipped, so no paths or titles are returned. It is re-read only when the file changes. When readable, the daily digest adds one Subtitles line.
+
+The other helpers (config backup, SRT acquisition, qBittorrent queue rotation, container watchdog) are shown from small status files they write to `/var/lib/vms-helper-status/<helper>.json`, or the directory in `RAD_HELPER_STATUS_DIR`. The files are world-readable and hold counts and codes only:
+
+```json
+{"schema":1,"helper":"config-backup","updated_at":"2026-12-09T04:31:00-04:00","outcome":"ok",
+ "last_success_at":"2026-12-09T04:31:00-04:00","expected_interval_minutes":1440,"code":null,"counts":{"archives":7}}
+```
+
+Only these four helper names are read. A file is refused if it is over 16 KiB, has an unknown schema or outcome, or names a different helper. Counts are limited to 16 non-negative integers with simple keys. A helper is marked stale after two missed intervals (at least 15 minutes) or when its timestamp is in the future. The plugin never runs the helpers. Until the helpers write these files, each shows "status files not set up yet". When any are readable, the daily digest adds one Helpers line.
 
 ### Live read-only validation
 
