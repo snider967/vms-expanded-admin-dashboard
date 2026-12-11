@@ -156,7 +156,7 @@ public sealed partial class DiagnosticsController(ILibraryManager library, IAppl
         try
         {
             var saved = await DeskProbes.Run(DeskProbes.StateGate, TimeSpan.FromSeconds(3),
-                ct => DeskSettings.Read(paths.DataPath, ct), cancellationToken);
+                ct => DeskSettings.Read(paths.DataPath, ct), cancellationToken, waitForSlot: true);
             return new JsonResult(await read(saved, cancellationToken), WireFormat);
         }
         catch (DeskProbeBusyException)
@@ -251,7 +251,11 @@ public sealed partial class DiagnosticsController(ILibraryManager library, IAppl
 
     private Task<IActionResult> RunProbe<T>(
         SemaphoreSlim gate, Func<CancellationToken, T> probe, CancellationToken cancellationToken) =>
-        Respond(() => DeskProbes.Run(gate, TimeSpan.FromSeconds(3), probe, cancellationToken));
+        Respond(() => DeskProbes.Run(gate, TimeSpan.FromSeconds(3), probe, cancellationToken, WaitsForSlot(gate)));
+
+    // State-file reads are short; a page request that coincides with the background scan or another
+    // read should wait briefly instead of failing with 429. Storage and log probes keep "busy" semantics.
+    internal static bool WaitsForSlot(SemaphoreSlim gate) => ReferenceEquals(gate, DeskProbes.StateGate);
 
     private async Task<IActionResult> Respond<T>(Func<Task<T>> operation)
     {
